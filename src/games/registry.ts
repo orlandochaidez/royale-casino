@@ -138,7 +138,11 @@ export const GAMES: GameConfig[] = [
     category: 'Arcade',
     trust: 'native-verified',
     badge: 'Shared wallet',
-    art: { bg: 'radial-gradient(circle at 50% 30%, #2a1a5e 0%, #121a35 50%, #080d1a 100%)', glyph: '🔻', svg: 'plinko' },
+    art: {
+      bg: 'radial-gradient(circle at 18% 85%, rgba(255, 20, 147, 0.38), transparent 42%), radial-gradient(circle at 85% 15%, rgba(0, 255, 102, 0.26), transparent 45%), radial-gradient(circle at 50% 40%, #2a1a5e 0%, #121a35 55%, #080d1a 100%)',
+      glyph: '🔻',
+      svg: 'plinko',
+    },
     maxReturnMultiple: BET_CONFIG['royale-plinko'].maxReturnMultiple,
     betConfig: BET_CONFIG['royale-plinko'],
     // Exact BigInt payout from the stored path, rows and risk: settles interrupted drops and verifies every live payout.

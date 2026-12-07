@@ -352,9 +352,9 @@ function PlinkoArt() {
     for (let j = 0; j < r + 3; j++) {
       const x = 100 + (j - (r + 2) / 2) * 15;
       const y = 22 + r * 13;
-      pegs.push(<circle key={`${r}-${j}`} cx={x} cy={y} r="2.1" fill="#fff" filter="url(#pkglow)" />);
+      pegs.push(<circle key={`${r}-${j}`} cx={x} cy={y} r="2.5" fill="#fff" filter="url(#pkglow)" />);
     }
-  const bcol = ['#FF1493', '#E0369A', '#7FD96A', '#00FF66', '#7B5CFF', '#00FF66', '#7FD96A', '#E0369A', '#FF1493'];
+  const bcol = ['#FF1493', '#FFB13D', '#00FF66', '#3DF2FF', '#7B5CFF', '#3DF2FF', '#00FF66', '#FFB13D', '#FF1493'];
   return (
     <svg className="cz-card-plinko" viewBox="0 0 200 140" aria-hidden>
       <defs>
@@ -376,11 +376,11 @@ function PlinkoArt() {
       </defs>
       {pegs}
       <path d="M100 6 Q 98 20 92.5 26 Q 88 33 85 39" stroke="url(#pktrail)" strokeWidth="4" fill="none" strokeLinecap="round" />
-      <circle cx="85" cy="40" r="4.6" fill="#00FF66" filter="url(#pkglow)" />
+      <circle cx="85" cy="40" r="5.6" fill="#00FF66" filter="url(#pkglow)" />
       <path d="M115 52 Q 119 60 122.5 66 Q 126 74 130 79" stroke="url(#pktrail2)" strokeWidth="4" fill="none" strokeLinecap="round" />
-      <circle cx="130" cy="80" r="4.6" fill="#FF1493" filter="url(#pkglow)" />
+      <circle cx="130" cy="80" r="5.6" fill="#FF1493" filter="url(#pkglow)" />
       {bcol.map((c, i) => (
-        <rect key={i} x={100 + (i - 4) * 15 - 6.5} y="112" width="13" height="9" rx="2.5" fill={c} filter={i === 0 || i === 8 ? 'url(#pkglow)' : undefined} />
+        <rect key={i} x={100 + (i - 4) * 15 - 6.5} y="111" width="13" height="11" rx="3" fill={c} filter="url(#pkglow)" />
       ))}
     </svg>
   );
