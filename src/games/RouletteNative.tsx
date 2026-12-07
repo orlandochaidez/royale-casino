@@ -8,7 +8,7 @@ import type { RoundBank } from '@roulette/engine/GameEngine';
 import '@roulette/styles.css';
 import { wallet, useSettings } from '../state/casino';
 import { PERMANENT_SETTLE_FAILURES } from '../wallet/Wallet';
-import { resolvers, type NativeModuleProps } from './registry';
+import { resolvers, getGame, type NativeModuleProps } from './registry';
 
 export default function RouletteNative({ gameId, onExit, onFullscreen }: NativeModuleProps) {
   const hub = useSettings();
@@ -44,6 +44,8 @@ export default function RouletteNative({ gameId, onExit, onFullscreen }: NativeM
     };
   }, [gameId]);
   const fs = typeof document !== 'undefined' && document.fullscreenEnabled;
+  const g = getGame(gameId);
+  const limits = g && g.trust === 'native-verified' ? g.betConfig : undefined;
   return (
     <div className="cz-native" data-testid="native-game" data-game={gameId}>
       <RouletteApp
@@ -53,6 +55,7 @@ export default function RouletteNative({ gameId, onExit, onFullscreen }: NativeM
           settings: { muted: !hub.sound, reducedMotion: hub.reducedMotion, fastSpin: hub.fastMode },
           onExit,
           onFullscreen: fs ? onFullscreen : undefined,
+          limits,
         }}
       />
     </div>

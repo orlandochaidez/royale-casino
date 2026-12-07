@@ -4,6 +4,7 @@ import { Wallet } from '../wallet/Wallet';
 import { WebLock, StorageLeaseLock, holdTabAlive, isTabAlive } from '../wallet/locks';
 import { walletPolicies, resolvers, savePolicies } from '../games/registry';
 import { SlotSaveStore } from '../slots/saveBridge';
+import { economyConfig } from '../economy/config';
 import { pickStorage, loadJSON, saveJSON } from './storage';
 
 export const store = pickStorage();
@@ -17,6 +18,7 @@ try {
   channel = null;
 }
 
+const economyCfg = economyConfig();
 export const wallet = new Wallet({
   storage: store.kv,
   // Web Locks where available; on older browsers (iOS Safari < 15.4) a localStorage lease shared by every tab.
@@ -25,7 +27,24 @@ export const wallet = new Wallet({
   tabId: TAB_ID,
   policies: walletPolicies(),
   isTabAlive: (t) => isTabAlive(t, store.ls),
+  startingBalance: economyCfg.startingBalance,
+  refillBelow: economyCfg.refillBelow,
+  migrationMode: economyCfg.migration.mode,
+  migrationGrant: economyCfg.migrationGrant,
 });
+
+/**
+ * Schema migration runs only when configured ('auto'; default 'off'), under the cross-tab lock, with a backup.
+ * 'rollback' converts v2 wallets back to v1 on load, ahead of redeploying an older build.
+ * The optional one-time grant runs only when enabled (default off) and only for a migrated wallet.
+ */
+export const migrationDone: Promise<unknown> = wallet
+  .applyMigrationMode()
+  .then(async (r) => {
+    if (economyCfg.migrationGrant.enabled && wallet.storageFormat === 'v2' && wallet.migrationInfo()) return { migrate: r, grant: await wallet.applyMigrationGrant() };
+    return { migrate: r };
+  })
+  .catch(() => null);
 
 // Browsers without BroadcastChannel still get the storage event.
 window.addEventListener('storage', (e) => {

@@ -86,7 +86,7 @@ describe('SlotSaveStore', () => {
     expect(st.read('dragon-fortune')).toEqual({ 'dragonFortune.v1': save(7777) });
     expect(st.read('sirena-bonita')).toEqual({ 'sirenaBonita.v1': save(42) });
     expect(kv.getItem(WALLET_KEY)).toBe(walletBefore);
-    expect(w.balance).toBe(1000);
+    expect(w.balance).toBe(BigInt(1000));
     expect([...kv.m.keys()].filter((k) => k.startsWith(SAVE_STORE_PREFIX)).sort()).toEqual([SAVE_STORE_PREFIX + 'dragon-fortune', SAVE_STORE_PREFIX + 'sirena-bonita']);
     expect(SAVE_STORE_PREFIX.startsWith('royale-casino:wallet')).toBe(false); // the wallet's storage listener ignores it
   });

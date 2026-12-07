@@ -36,7 +36,7 @@ const uuid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 const policies = { 'royale-roulette': { maxReturnMultiple: 36 } };
 const resolvers = { 'royale-roulette': (m: unknown) => payoutForRound(m as any) };
 const meta17 = { result: 17, bets: { 'n:17': 10 } }; // pays 360
-const KEY = 'royale-casino:wallet:v1';
+const KEY = 'royale-casino:wallet:v2';
 function tab(kv: KV, opts: Partial<ConstructorParameters<typeof Wallet>[0]> = {}) {
   return new Wallet({ storage: kv, lock: new LocalMutex(), tabId: `tab-${++n}`, policies, uuid, startingBalance: 1000, ...opts });
 }
@@ -71,11 +71,11 @@ describe('storage quota errors', () => {
     await w.reserve('royale-roulette', { roundId: rid, stake: 10, meta: meta17 });
     kv.failAll = true;
     expect(await w.settle('royale-roulette', rid, 360)).toEqual({ ok: false, reason: 'storage' });
-    expect(w.balance).toBe(990); // memory not ahead of storage
+    expect(w.balance).toBe(BigInt(990)); // memory not ahead of storage
     expect(w.pendingRounds()).toHaveLength(1);
     expect(JSON.parse(kv.getItem(KEY)!).pending[rid]).toBeTruthy();
     kv.failAll = false;
-    expect(await w.settle('royale-roulette', rid, 360)).toMatchObject({ ok: true, already: false, balance: 1350 });
+    expect(await w.settle('royale-roulette', rid, 360)).toMatchObject({ ok: true, already: false, balance: 1350n });
     expect(await w.settle('royale-roulette', rid, 360)).toMatchObject({ ok: true, already: true });
     expect(payouts(w, rid)).toHaveLength(1);
     expect(w.verify()).toEqual([]);
@@ -86,10 +86,10 @@ describe('storage quota errors', () => {
     const w = tab(kv);
     kv.failAll = true;
     expect(await w.reserve('royale-roulette', { roundId: uuid(), stake: 10, meta: meta17 })).toEqual({ ok: false, reason: 'storage' });
-    expect(w.balance).toBe(1000);
+    expect(w.balance).toBe(BigInt(1000));
     expect(await w.refill()).toBe(false);
     kv.failAll = false;
-    expect(tab(kv).balance).toBe(1000);
+    expect(tab(kv).balance).toBe(BigInt(1000));
   });
 
   it('on quota, the wallet frees its own space (backup slot, harder trim) and the write goes through', async () => {
@@ -106,7 +106,7 @@ describe('storage quota errors', () => {
     expect(await w.reserve('royale-roulette', { roundId: rid, stake: 10, meta: meta17 })).toMatchObject({ ok: true });
     expect(kv.getItem(KEY)!.length).toBeLessThan(kv.quota);
     expect(w.verify()).toEqual([]);
-    expect(w.balance).toBe(100_000 - 10);
+    expect(w.balance).toBe(BigInt(100_000 - 10));
     expect(await w.settle('royale-roulette', uuid(), 1)).toMatchObject({ ok: false, reason: 'unknown-round' });
     expect(await w.settle('royale-roulette', rid, 360)).toMatchObject({ ok: true, already: false });
   });
@@ -143,7 +143,7 @@ describe('locks', () => {
     const stuck = tab(kv, { lock: timeout });
     expect(await stuck.settle('royale-roulette', rid, 360)).toEqual({ ok: false, reason: 'lock-timeout' });
     expect(await stuck.reserve('royale-roulette', { roundId: uuid(), stake: 10, meta: meta17 })).toEqual({ ok: false, reason: 'lock-timeout' });
-    expect(tab(kv).balance).toBe(990);
+    expect(tab(kv).balance).toBe(BigInt(990));
   });
 
   it('without Web Locks (iOS < 15.4) WebLock uses the storage lease, which serialises two tabs', async () => {
@@ -185,7 +185,7 @@ describe('locks', () => {
       b.reserve('royale-roulette', { roundId: uuid(), stake: 700, meta: meta17 }),
     ]);
     expect(res.filter((r) => r.ok)).toHaveLength(1);
-    expect(tab(kv).balance).toBe(300);
+    expect(tab(kv).balance).toBe(BigInt(300));
   });
 
   it('even a lost update from stale reads (no lock at all) can never pay a round twice', async () => {
@@ -204,7 +204,7 @@ describe('locks', () => {
     kv.getItem = orig;
     const w = tab(kv);
     expect(payouts(w, rid)).toHaveLength(1); // the whole state is written at once, so one write wins
-    expect(w.balance).toBe(1350);
+    expect(w.balance).toBe(BigInt(1350));
     expect(w.verify()).toEqual([]);
   });
 });
@@ -234,7 +234,7 @@ describe('interrupted and stuck rounds', () => {
     // the tab dies here: no settle call ever happens
     const b = tab(kv, { tabId: 'B', isTabAlive: async () => false });
     const [r1, r2] = await Promise.all([b.recover(resolvers), b.recover(resolvers)]);
-    expect([...r1, ...r2]).toEqual([{ roundId: rid, payout: 360 }]);
+    expect([...r1, ...r2]).toEqual([{ roundId: rid, payout: 360n }]);
     expect(payouts(tab(kv), rid)).toHaveLength(1);
   });
 
@@ -248,7 +248,7 @@ describe('interrupted and stuck rounds', () => {
     const b = tab(kv, { tabId: 'B', isTabAlive: async () => true, now });
     expect(await b.recover(resolvers)).toEqual([]); // fresh and its tab is alive: leave it alone
     t += 6 * 60_000;
-    expect(await b.recover(resolvers)).toEqual([{ roundId: rid, payout: 360 }]);
+    expect(await b.recover(resolvers)).toEqual([{ roundId: rid, payout: 360n }]);
     expect(await a.settle('royale-roulette', rid, 360)).toMatchObject({ ok: true, already: true }); // the owner's late retry
     expect(payouts(tab(kv), rid)).toHaveLength(1);
   });
@@ -264,7 +264,7 @@ describe('interrupted and stuck rounds', () => {
     t += 10;
     const fresh = uuid();
     await w.reserve('royale-roulette', { roundId: fresh, stake: 10, meta: meta17 });
-    expect(await w.recover(resolvers, { gameId: 'royale-roulette', createdBefore: mountedAt })).toEqual([{ roundId: old, payout: 360 }]);
+    expect(await w.recover(resolvers, { gameId: 'royale-roulette', createdBefore: mountedAt })).toEqual([{ roundId: old, payout: 360n }]);
     expect(w.pendingRounds().map((p) => p.roundId)).toEqual([fresh]);
   });
 
@@ -304,7 +304,7 @@ describe('roulette engine + real hub wallet, end to end', () => {
     expect(await b.recover(resolvers)).toEqual([]);
     expect(await e.retrySettle()).not.toBeNull(); // old page's retry: "already" -> just records the result
     const w = tab(kv);
-    expect(w.balance).toBe(1000 - 10 + 360);
+    expect(w.balance).toBe(BigInt(1000 - 10 + 360));
     expect(w.entries().filter((x) => x.type === 'payout')).toHaveLength(1);
     expect(verifyState(JSON.parse(kv.getItem(KEY)!))).toEqual([]);
   });
@@ -367,7 +367,7 @@ describe('ledger trimming', () => {
     const s2 = JSON.parse(kv.getItem(KEY)!);
     expect(s2.entries.length).toBeLessThanOrEqual(101);
     expect(verifyState(s2)).toEqual([]);
-    expect(w.balance).toBe(1_000_000 - 5 - 400 * 10 + 200 * 20 - 10);
+    expect(w.balance).toBe(BigInt(1_000_000 - 5 - 400 * 10 + 200 * 20 - 10));
     for (const id of ids.slice(0, 5)) expect(await w.settle('royale-roulette', id, 20)).toMatchObject({ ok: true, already: true });
   });
 });
