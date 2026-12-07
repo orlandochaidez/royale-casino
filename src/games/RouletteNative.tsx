@@ -7,6 +7,7 @@ import RouletteApp from '@roulette/App';
 import type { RoundBank } from '@roulette/engine/GameEngine';
 import '@roulette/styles.css';
 import { wallet, useSettings } from '../state/casino';
+import { STORAGE_NS } from '../state/storage';
 import { PERMANENT_SETTLE_FAILURES } from '../wallet/Wallet';
 import { resolvers, getGame, type NativeModuleProps } from './registry';
 
@@ -51,7 +52,7 @@ export default function RouletteNative({ gameId, onExit, onFullscreen }: NativeM
       <RouletteApp
         host={{
           bank,
-          storagePrefix: 'royale-casino:roulette:',
+          storagePrefix: `${STORAGE_NS}:roulette:`,
           settings: { muted: !hub.sound, reducedMotion: hub.reducedMotion, fastSpin: hub.fastMode },
           onExit,
           onFullscreen: fs ? onFullscreen : undefined,
