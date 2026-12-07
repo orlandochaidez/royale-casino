@@ -1,9 +1,12 @@
 /**
  * Isolated embed for an untrusted game: sandboxed iframe, loading screen, reachability pre-check,
- * timeout + retry, full-screen and return-to-lobby. Nothing the frame posts is read by the hub.
+ * timeout + retry, full-screen and return-to-lobby. The only thing the hub accepts from the frame is that game's own
+ * save data (strictly validated, see ../slots/saveBridge.ts); nothing the frame posts can reach the wallet.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EmbeddedGame } from './registry';
+import { slotSaves, slotSaveStats } from '../state/casino';
+import { validateSaveMessage, SAVE_MSG_TYPE } from '../slots/saveBridge';
 
 type Phase = 'checking' | 'loading' | 'ready' | 'error';
 
@@ -12,6 +15,26 @@ export function EmbeddedFrame({ game, onExit, onFullscreen }: { game: EmbeddedGa
   const [phase, setPhase] = useState<Phase>('checking');
   const [err, setErr] = useState('');
   const timer = useRef(0);
+  const frame = useRef<HTMLIFrameElement>(null);
+  // The frame reads this once at boot: this game's saved data only. Fixed per attempt, so it never changes under a live frame.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const frameName = useMemo(() => slotSaves.frameName(game.id), [game.id, attempt]);
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const src = frame.current?.contentWindow ?? null;
+      const looksLikeSave = !!e.data && typeof e.data === 'object' && (e.data as { t?: unknown }).t === SAVE_MSG_TYPE;
+      if ((!src || e.source !== src) && !looksLikeSave) return; // unrelated: the global guard counts and drops it
+      const v = validateSaveMessage({ source: e.source, origin: e.origin, data: e.data }, { source: src, gameId: game.id, policy: game.save });
+      if (v.ok && slotSaves.write(game.id, v.data)) slotSaveStats.accepted++;
+      else {
+        slotSaveStats.rejected++;
+        slotSaveStats.lastRejected = v.ok ? 'storage' : v.why;
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [game]);
 
   useEffect(() => {
     let dead = false;
@@ -59,11 +82,11 @@ export function EmbeddedFrame({ game, onExit, onFullscreen }: { game: EmbeddedGa
         <div className="cz-embed-title">
           <span aria-hidden>{game.art.glyph}</span> {game.name}
           <span className="cz-chip-note" title={game.ownBalanceNote}>
-            Own balance
+            Own balance · saves
           </span>
         </div>
         <div className="cz-embed-actions">
-          <a className="cz-icon" href={game.url} target="_blank" rel="noopener" aria-label={`Open ${game.name} on its own page (saves its progress)`} title="Open on its own page (saves its progress)">
+          <a className="cz-icon" href={game.standaloneUrl} target="_blank" rel="noopener" aria-label={`Open ${game.name} on its own page`} title="Open on its own page">
             ↗
           </a>
           <button type="button" className="cz-icon" aria-label="Reload game" data-testid="frame-reload" onClick={() => setAttempt((a) => a + 1)}>
@@ -80,6 +103,8 @@ export function EmbeddedFrame({ game, onExit, onFullscreen }: { game: EmbeddedGa
         {phase !== 'checking' && phase !== 'error' && (
           <iframe
             key={attempt}
+            ref={frame}
+            name={frameName}
             title={game.name}
             src={game.url}
             sandbox={game.sandbox}

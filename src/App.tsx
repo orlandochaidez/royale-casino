@@ -72,7 +72,7 @@ export default function App() {
   if (route.name === 'play') {
     const g = getGame(route.id)!;
     return (
-      <div className="cz-stage" ref={stageRef} data-testid="game-stage">
+      <div className="cz-stage cz-enter-stage" ref={stageRef} data-testid="game-stage">
         {g.trust === 'native-verified' ? (
           <NativeHost game={g} onExit={exitGame} onFullscreen={fullscreen} />
         ) : (
@@ -86,7 +86,9 @@ export default function App() {
     <div className="cz-app">
       <TopBar route={route} onMenu={() => setMenu(true)} onPanel={setPanel} />
       <main className="cz-scroll" data-testid="hub-scroll">
-        {route.name === 'home' ? <Home onPanel={setPanel} /> : <History />}
+        <div className="cz-view" key={route.name}>
+          {route.name === 'home' ? <Home onPanel={setPanel} /> : <History />}
+        </div>
         <footer className="cz-footer">
           <p className="cz-disclaimer" data-testid="disclaimer">
             {DISCLAIMER}
@@ -303,7 +305,7 @@ function Home({ onPanel }: { onPanel: (p: 'settings' | 'profile') => void }) {
 
 function GameCard({ g }: { g: GameConfig }) {
   return (
-    <a className="cz-card" href={`#/play/${g.id}`} data-testid={`card-${g.id}`}>
+    <a className="cz-card" href={`#/play/${g.id}`} data-testid={`card-${g.id}`} aria-label={`Play ${g.name}`}>
       <div className="cz-card-art" style={{ background: g.art.image ? `url("${g.art.image}") center 30% / cover no-repeat, ${g.art.bg}` : g.art.bg }}>
         {g.art.svg === 'roulette' ? (
           <RouletteArt />
@@ -314,6 +316,8 @@ function GameCard({ g }: { g: GameConfig }) {
             {g.art.glyph}
           </span>
         )}
+        {g.art.thumb && <img className="cz-card-thumb" src={g.art.thumb} alt="" loading="lazy" decoding="async" onError={(e) => (e.currentTarget.style.display = 'none')} />}
+        <span className="cz-card-shade" aria-hidden />
         <span className={`cz-badge ${g.trust === 'native-verified' ? 'native' : 'embed'}`}>{g.badge}</span>
       </div>
       <div className="cz-card-body">

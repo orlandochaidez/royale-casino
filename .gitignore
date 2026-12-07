@@ -3,3 +3,4 @@ dist/
 dist-test/
 shots/
 __pycache__/
+public/slots/

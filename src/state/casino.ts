@@ -1,8 +1,9 @@
 /** Hub-wide singletons: storage, the shared wallet, global settings, the local player profile. */
 import { useSyncExternalStore } from 'react';
 import { Wallet } from '../wallet/Wallet';
-import { WebLock, holdTabAlive, isTabAlive } from '../wallet/locks';
-import { walletPolicies } from '../games/registry';
+import { WebLock, StorageLeaseLock, holdTabAlive, isTabAlive } from '../wallet/locks';
+import { walletPolicies, resolvers, savePolicies } from '../games/registry';
+import { SlotSaveStore } from '../slots/saveBridge';
 import { pickStorage, loadJSON, saveJSON } from './storage';
 
 export const store = pickStorage();
@@ -18,7 +19,8 @@ try {
 
 export const wallet = new Wallet({
   storage: store.kv,
-  lock: new WebLock('royale-casino-wallet'),
+  // Web Locks where available; on older browsers (iOS Safari < 15.4) a localStorage lease shared by every tab.
+  lock: new WebLock('royale-casino-wallet', new StorageLeaseLock(store.kv, 'royale-casino-wallet', TAB_ID)),
   channel,
   tabId: TAB_ID,
   policies: walletPolicies(),
@@ -29,6 +31,55 @@ export const wallet = new Wallet({
 window.addEventListener('storage', (e) => {
   if (e.key === null || e.key.startsWith('royale-casino:wallet')) wallet.refresh();
 });
+
+// Older builds kept every corrupt-wallet backup under its own timestamped key; keep only the newest, in one slot.
+try {
+  const ls = store.ls;
+  if (ls) {
+    const old: string[] = [];
+    for (let i = 0; i < ls.length; i++) {
+      const k = ls.key(i);
+      if (k && k.startsWith('royale-casino:wallet:v1:corrupt:')) old.push(k);
+    }
+    old.sort();
+    if (old.length) {
+      try {
+        ls.setItem('royale-casino:wallet:v1:corrupt', ls.getItem(old[old.length - 1]) ?? '');
+      } catch {
+        /* quota */
+      }
+      old.forEach((k) => ls.removeItem(k));
+    }
+  }
+} catch {
+  /* ignore */
+}
+
+/**
+ * Settle rounds left open by a reload, a closed tab, or a tab that keeps failing to settle: once at load (main.tsx),
+ * then whenever the page comes back into view or the network returns, and every 15 s while any round is open in
+ * another tab or is stuck. Each round still pays exactly once (settle is idempotent per round id, under the lock).
+ */
+let recovering: Promise<unknown> | null = null;
+export function recoverNow() {
+  if (!recovering) recovering = wallet.recover(resolvers()).finally(() => (recovering = null));
+  return recovering;
+}
+if (typeof window !== 'undefined') {
+  const kick = () => {
+    if (!document.hidden && wallet.pendingRounds().length) void recoverNow();
+  };
+  window.addEventListener('online', kick);
+  window.addEventListener('focus', kick);
+  document.addEventListener('visibilitychange', kick);
+  setInterval(() => {
+    if (wallet.pendingRounds().some((p) => p.ownerTab !== TAB_ID || Date.now() - p.createdAt > 60_000)) void recoverNow();
+  }, 15_000);
+}
+
+/** Per-game save slots for the embedded slots' own play money. Separate store, separate keys, no wallet access. */
+export const slotSaves = new SlotSaveStore(store.kv, savePolicies());
+export const slotSaveStats = { accepted: 0, rejected: 0, lastRejected: '' };
 
 let wv = 0;
 wallet.subscribe(() => wv++);

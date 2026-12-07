@@ -53,10 +53,30 @@ export interface WalletOptions {
   now?: () => number;
   uuid?: () => string;
   maxEntries?: number;
+  /** A pending round older than this is treated as stuck and settled by recover() from any tab. */
+  staleRoundMs?: number;
 }
 
-export type ReserveResult = { ok: true; balance: number } | { ok: false; reason: 'untrusted-game' | 'bad-stake' | 'duplicate-round' | 'insufficient' | 'integrity' };
-export type SettleResult = { ok: true; already: boolean; balance: number } | { ok: false; reason: 'untrusted-game' | 'unknown-round' | 'wrong-game' | 'bad-payout' | 'integrity' };
+/** Failures that leave storage untouched and can succeed later: a full or unavailable disk, a lock that never came free. */
+export type TransientReason = 'storage' | 'lock-timeout';
+export type ReserveResult = { ok: true; balance: number } | { ok: false; reason: 'untrusted-game' | 'bad-stake' | 'duplicate-round' | 'insufficient' | 'integrity' | TransientReason };
+export type SettleResult = { ok: true; already: boolean; balance: number } | { ok: false; reason: 'untrusted-game' | 'unknown-round' | 'wrong-game' | 'bad-payout' | 'integrity' | TransientReason };
+/** Settle failures that can never succeed by retrying. */
+export const PERMANENT_SETTLE_FAILURES = ['untrusted-game', 'unknown-round', 'wrong-game', 'bad-payout'] as const;
+
+/** Thrown by a lock that could not be acquired in time. */
+export class LockTimeoutError extends Error {
+  constructor() {
+    super('lock-timeout');
+    this.name = 'LockTimeoutError';
+  }
+}
+/** Thrown inside the wallet when storage refused a write (quota, disabled storage). Never escapes the public API. */
+class StorageWriteError extends Error {
+  constructor(readonly cause: unknown) {
+    super('storage');
+  }
+}
 
 export const WALLET_KEY = 'royale-casino:wallet:v1';
 export const DEFAULT_START = 1_000_000;
@@ -76,6 +96,7 @@ export class Wallet {
       now: () => Date.now(),
       uuid: () => crypto.randomUUID(),
       maxEntries: 1000,
+      staleRoundMs: 5 * 60_000,
       ...opts,
     } as any;
     this.s = this.readFresh(true);
@@ -127,7 +148,7 @@ export class Wallet {
 
   // ---------- writes (all under the cross-tab lock, all re-read storage first) ----------
   reserve(gameId: string, r: { roundId: string; stake: number; meta: unknown }): Promise<ReserveResult> {
-    return this.mutate<ReserveResult>((s) => {
+    return this.guarded<ReserveResult>((s) => {
       if (!this.isTrusted(gameId)) return { ok: false, reason: 'untrusted-game' };
       if (!Number.isSafeInteger(r.stake) || r.stake <= 0) return { ok: false, reason: 'bad-stake' };
       if (typeof r.roundId !== 'string' || r.roundId.length < 8 || s.pending[r.roundId] || this.knownRound(s, r.roundId)) return { ok: false, reason: 'duplicate-round' };
@@ -139,7 +160,7 @@ export class Wallet {
   }
 
   settle(gameId: string, roundId: string, payout: number): Promise<SettleResult> {
-    return this.mutate<SettleResult>((s) => {
+    return this.guarded<SettleResult>((s) => {
       if (!this.isTrusted(gameId)) return { ok: false, reason: 'untrusted-game' };
       if (this.isSettled(s, roundId)) return { ok: true, already: true, balance: balanceOf(s) };
       const p = s.pending[roundId];
@@ -155,12 +176,12 @@ export class Wallet {
 
   /** Free top-up back to the starting balance when credits are low and no round is open. */
   refill(): Promise<boolean> {
-    return this.mutate((s) => {
+    return this.guarded<boolean | { ok: false; reason: TransientReason }>((s) => {
       const bal = balanceOf(s);
       if (bal >= Math.floor(s.startingBalance * this.o.refillBelow) || Object.keys(s.pending).length) return false;
       this.append(s, 'refill', `refill-${this.o.uuid()}`, 'casino', s.startingBalance - bal, 'free refill');
       return true;
-    });
+    }).then((r) => r === true);
   }
 
   /**
@@ -168,13 +189,27 @@ export class Wallet {
    * `own` also settles this tab's rounds for one game (the player left that game mid-round).
    * Each round pays exactly once: settle is idempotent and runs under the lock.
    */
-  async recover(resolvers: Record<string, (meta: unknown) => number>, own?: { gameId: string }): Promise<{ roundId: string; payout: number }[]> {
-    const candidates = this.readFresh(false).pending;
+  async recover(
+    resolvers: Record<string, (meta: unknown) => number>,
+    own?: { gameId: string; createdBefore?: number },
+  ): Promise<{ roundId: string; payout: number }[]> {
+    let candidates: Record<string, PendingRound>;
+    try {
+      candidates = this.readFresh(false).pending;
+    } catch {
+      return [];
+    }
     const out: { roundId: string; payout: number }[] = [];
+    const now = this.o.now();
     for (const p of Object.values(candidates)) {
       const mine = p.ownerTab === this.o.tabId;
-      if (mine && !(own && own.gameId === p.gameId)) continue;
-      if (!mine && this.o.isTabAlive && (await this.o.isTabAlive(p.ownerTab))) continue;
+      // A round open far longer than any spin is stuck (its tab keeps failing to settle it): settle it from here.
+      // Safe even if its tab retries at the same moment, because settle is idempotent per round id.
+      const stale = now - p.createdAt > this.o.staleRoundMs;
+      if (!stale) {
+        if (mine && !(own && own.gameId === p.gameId && (own.createdBefore === undefined || p.createdAt < own.createdBefore))) continue;
+        if (!mine && this.o.isTabAlive && (await this.o.isTabAlive(p.ownerTab))) continue;
+      }
       const resolve = resolvers[p.gameId];
       if (!resolve) continue;
       let payout: number;
@@ -183,8 +218,10 @@ export class Wallet {
       } catch {
         payout = p.stake; // unreadable round data: refund the stake rather than lose it
       }
+      if (!Number.isSafeInteger(payout) || payout < 0) payout = p.stake;
       const r = await this.settle(p.gameId, p.roundId, payout);
       if (r.ok && !r.already) out.push({ roundId: p.roundId, payout });
+      if (!r.ok && (r.reason === 'storage' || r.reason === 'lock-timeout')) break; // storage is down: try again later
     }
     return out;
   }
@@ -215,6 +252,16 @@ export class Wallet {
     s.entries.push({ ...base, hash: entryHash(base) });
   }
 
+  /** mutate() for the public API: storage and lock failures become a result, never an exception. */
+  private async guarded<T>(fn: (s: WalletState) => T): Promise<T | { ok: false; reason: TransientReason }> {
+    try {
+      return await this.mutate(fn);
+    } catch (e) {
+      if (e instanceof LockTimeoutError || (e as Error)?.name === 'LockTimeoutError' || (e as Error)?.name === 'AbortError') return { ok: false, reason: 'lock-timeout' };
+      return { ok: false, reason: 'storage' };
+    }
+  }
+
   private async mutate<T>(fn: (s: WalletState) => T): Promise<T> {
     return this.o.lock.run(() => {
       const s = this.readFresh(false);
@@ -222,19 +269,60 @@ export class Wallet {
       const res = fn(s);
       if (JSON.stringify(s) !== before) {
         this.compact(s);
-        this.o.storage.setItem(this.o.key, JSON.stringify(s));
-        this.o.channel?.postMessage({ t: 'changed' });
+        this.write(s); // throws StorageWriteError: then nothing changed, in storage or in memory
+        this.notify();
       }
       this.s = s;
-      this.emit();
+      this.emitSafe();
       return res;
     });
   }
 
+  /**
+   * Persist the state. On a quota error, free space the wallet owns (the corrupt-data backup, then a harder
+   * compaction of settled history) and try once more. Pending rounds and the balance are never dropped.
+   */
+  private write(s: WalletState) {
+    const json = () => JSON.stringify(s);
+    try {
+      this.o.storage.setItem(this.o.key, json());
+      return;
+    } catch (e1) {
+      try {
+        this.o.storage.removeItem(`${this.o.key}:corrupt`);
+      } catch {
+        /* ignore */
+      }
+      this.compact(s, Math.max(8, Math.floor(this.o.maxEntries / 8)), 500);
+      try {
+        this.o.storage.setItem(this.o.key, json());
+      } catch (e2) {
+        throw new StorageWriteError(e2 ?? e1);
+      }
+    }
+  }
+  /** Tell other tabs to re-read. Runs after the write landed, so it must never throw into the caller. */
+  private notify() {
+    try {
+      this.o.channel?.postMessage({ t: 'changed' });
+    } catch {
+      /* a closed channel: other tabs still get the storage event */
+    }
+  }
+  private emitSafe() {
+    this.subs.forEach((f) => {
+      try {
+        f();
+      } catch {
+        /* a broken subscriber must not turn a committed write into a reported failure */
+      }
+    });
+  }
+
   /** Fold old fully-settled entries into the checkpoint so storage stays bounded. Pending rounds are never folded. */
-  private compact(s: WalletState) {
-    if (s.entries.length <= this.o.maxEntries) return;
-    const target = s.entries.length - Math.floor(this.o.maxEntries / 2);
+  private compact(s: WalletState, max = this.o.maxEntries, keepSettled = 5000) {
+    if (s.entries.length <= max) return;
+    const target = s.entries.length - Math.floor(max / 2);
     const open = new Set<string>();
     let cut = 0;
     for (let i = 0; i < s.entries.length; i++) {
@@ -250,7 +338,7 @@ export class Wallet {
     if (cut <= 0) return;
     const folded = s.entries.slice(0, cut);
     const lastF = folded[folded.length - 1];
-    const settled = [...s.checkpoint.settled, ...folded.filter((e) => e.type === 'payout').map((e) => e.roundId)].slice(-5000);
+    const settled = [...s.checkpoint.settled, ...folded.filter((e) => e.type === 'payout').map((e) => e.roundId)].slice(-keepSettled);
     s.checkpoint = { seq: lastF.seq, balance: lastF.balanceAfter, hash: lastF.hash, settled };
     s.entries = s.entries.slice(cut);
   }
@@ -290,15 +378,16 @@ export class Wallet {
     const issues = s ? verifyState(s) : ['unreadable wallet state'];
     if (!issues.length) return s!;
     // Tampered or corrupted: keep a copy for inspection, start a fresh wallet, and tell the player.
+    // One backup slot, overwritten each time, so repeated corruption can never fill the storage quota.
     try {
-      this.o.storage.setItem(`${this.o.key}:corrupt:${this.o.now()}`, raw);
+      this.o.storage.setItem(`${this.o.key}:corrupt`, raw);
     } catch {
       /* quota */
     }
     this.integrityIssue = `Wallet data failed its integrity check (${issues[0]}), so it was reset to fresh starting credits.`;
     const f = this.fresh();
     this.safeWrite(f);
-    if (!first) this.o.channel?.postMessage({ t: 'changed' });
+    if (!first) this.notify();
     return f;
   }
 
@@ -311,6 +400,6 @@ export class Wallet {
   }
 
   private emit() {
-    this.subs.forEach((f) => f());
+    this.emitSafe();
   }
 }

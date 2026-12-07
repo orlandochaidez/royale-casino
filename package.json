@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "build:test": "vite build --mode test --outDir dist-test",
+    "build": "node scripts/sync-slots.mjs && tsc --noEmit && vite build",
+    "build:test": "node scripts/sync-slots.mjs && vite build --mode test --outDir dist-test",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "sync-slots": "node scripts/sync-slots.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",

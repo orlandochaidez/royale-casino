@@ -10,6 +10,7 @@
 import type { ComponentType } from 'react';
 // Pure settlement function only (tiny); the roulette UI itself loads when the game opens.
 import { payoutForRound } from '@roulette/engine/GameEngine';
+import type { SlotSavePolicy } from '../slots/saveBridge';
 
 export type TrustLevel = 'native-verified' | 'embedded-untrusted';
 
@@ -25,8 +26,9 @@ interface BaseGame {
   tagline: string;
   category: 'Table' | 'Slots' | 'Arcade';
   /** Card art: a CSS background (gradient, optionally over an image the game already ships), a glyph for menus,
-   * and optionally the game's own logo image or a built-in SVG. A missing image just shows the gradient. */
-  art: { bg: string; glyph: string; image?: string; logo?: string; svg?: 'roulette' };
+   * and optionally the game's own logo image or a built-in SVG. `thumb` is a real screenshot of the game
+   * (public/thumbs, made by scripts/make_thumbs.py) shown on top; if it fails to load, the art underneath shows. */
+  art: { bg: string; glyph: string; image?: string; logo?: string; svg?: 'roulette'; thumb?: string };
   badge?: string;
 }
 
@@ -43,8 +45,12 @@ export interface NativeGame extends BaseGame {
 
 export interface EmbeddedGame extends BaseGame {
   trust: 'embedded-untrusted';
-  /** Path or URL of the game's own page. */
+  /** The page the hub frames: its own copy of the slot build (public/slots/<id>/, made by scripts/sync-slots.mjs). */
   url: string;
+  /** The game's own standalone page (untouched), linked from the frame bar. */
+  standaloneUrl: string;
+  /** Save slot for the game's own play-money progress, kept by the hub. Never connected to the wallet. */
+  save: SlotSavePolicy;
   /** iframe sandbox tokens. Never both allow-scripts and allow-same-origin for untrusted content. */
   sandbox: string;
   /** Feature policy for the frame. */
@@ -65,7 +71,7 @@ export const GAMES: GameConfig[] = [
     category: 'Table',
     trust: 'native-verified',
     badge: 'Shared wallet',
-    art: { bg: 'radial-gradient(circle at 50% 45%, #1f6f3a 0%, #0f3b24 45%, #0b1c26 100%)', glyph: '🎯', svg: 'roulette' },
+    art: { bg: 'radial-gradient(circle at 50% 45%, #1f6f3a 0%, #0f3b24 45%, #0b1c26 100%)', glyph: '🎯', svg: 'roulette', thumb: './thumbs/royale-roulette.webp' },
     maxReturnMultiple: 36,
     resolvePending: (meta) => payoutForRound(meta as any),
     load: () => import('./RouletteNative'),
@@ -83,12 +89,15 @@ export const GAMES: GameConfig[] = [
       glyph: '🐉',
       image: '/arcade/lucky-lights-slots/assets/bg.webp',
       logo: '/arcade/lucky-lights-slots/assets/logo.webp',
+      thumb: './thumbs/dragon-fortune.webp',
     },
-    url: '/arcade/lucky-lights-slots/',
+    url: './slots/dragon-fortune/',
+    standaloneUrl: '/arcade/lucky-lights-slots/',
+    save: { keyPrefixes: ['dragonFortune.'], maxBytes: 64 * 1024, maxKeys: 4 },
     sandbox: 'allow-scripts allow-pointer-lock',
     allow: 'autoplay; fullscreen; gamepad',
     timeoutMs: 20000,
-    ownBalanceNote: 'Dragon Fortune has its own play-money balance, separate from casino credits. Inside the lobby it starts fresh each visit; open it on its own page (↗) to keep progress.',
+    ownBalanceNote: 'Dragon Fortune has its own play-money balance, separate from casino credits. Its progress in the lobby saves on this device.',
   },
   {
     id: 'sirena-bonita',
@@ -102,12 +111,15 @@ export const GAMES: GameConfig[] = [
       glyph: '🧜‍♀️',
       image: '/arcade/sirena-bonita-slots/assets/bg.webp',
       logo: '/arcade/sirena-bonita-slots/assets/logo.webp',
+      thumb: './thumbs/sirena-bonita.webp',
     },
-    url: '/arcade/sirena-bonita-slots/',
+    url: './slots/sirena-bonita/',
+    standaloneUrl: '/arcade/sirena-bonita-slots/',
+    save: { keyPrefixes: ['sirenaBonita.'], maxBytes: 64 * 1024, maxKeys: 4 },
     sandbox: 'allow-scripts allow-pointer-lock',
     allow: 'autoplay; fullscreen; gamepad',
     timeoutMs: 20000,
-    ownBalanceNote: 'Sirena Bonita has its own play-money balance, separate from casino credits. Inside the lobby it starts fresh each visit; open it on its own page (↗) to keep progress.',
+    ownBalanceNote: 'Sirena Bonita has its own play-money balance, separate from casino credits. Its progress in the lobby saves on this device.',
   },
 ];
 
@@ -128,5 +140,11 @@ export function walletPolicies() {
 export function resolvers() {
   const out: Record<string, (meta: unknown) => number> = {};
   for (const g of GAMES) if (g.trust === 'native-verified') out[g.id] = g.resolvePending;
+  return out;
+}
+
+export function savePolicies() {
+  const out: Record<string, SlotSavePolicy> = {};
+  for (const g of GAMES) if (g.trust === 'embedded-untrusted') out[g.id] = g.save;
   return out;
 }

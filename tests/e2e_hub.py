@@ -1,5 +1,5 @@
 # Playwright E2E for the built hub, served next to the site clone (tests/serve.py, mimics GitHub Pages).
-# Usage: python3 tests/e2e_hub.py desk|iphone|se|a360|a412|live
+# Usage: python3 tests/e2e_hub.py desk|deskslots|iphone|se|a360|a412|settlefail|saves_df|saves_sb|saves_standalone|live
 #   desk : full feature pass at 1280x800
 #   iphone/se/a360/a412 : layout, menu, roulette round, both slots render
 #   live : smoke test of the deployed hub at https://orlandochaidez.com/arcade/casino/ (production build)
@@ -16,7 +16,7 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'shots')
 os.makedirs(OUT, exist_ok=True)
 fails = []
 def check(c, m):
-    print(('  ok   ' if c else '  FAIL ') + m)
+    print(('  ok   ' if c else '  FAIL ') + m, flush=True)
     if not c: fails.append(m)
 
 def stddev(png):
@@ -89,22 +89,24 @@ async def slot(pg, gid, mob, name, shoot=True):
     png1 = await fr.screenshot()
     sd = stddev(png1)
     check(sd > 25, f'{gid}: game actually renders inside the frame (pixel stddev {sd:.0f})')
-    path = {'dragon-fortune': '/arcade/lucky-lights-slots/', 'sirena-bonita': '/arcade/sirena-bonita-slots/'}[gid]
-    frame = [f for f in pg.frames if f != pg.main_frame and path in f.url]
+    paths = {'dragon-fortune': ('/arcade/casino/slots/dragon-fortune/', '/arcade/lucky-lights-slots/'), 'sirena-bonita': ('/arcade/casino/slots/sirena-bonita/', '/arcade/sirena-bonita-slots/')}[gid]
+    frame = [f for f in pg.frames if f != pg.main_frame and any(x in f.url for x in paths)]
     check(len(frame) == 1, f'{gid}: frame found')
     if frame:
         cv = await frame[0].evaluate('(()=>{const c=document.querySelector("canvas"); return c ? [c.width, c.height] : null})()')
         check(cv is not None, f'{gid}: Phaser canvas present {cv}')
-        ls = await frame[0].evaluate('(()=>{try{localStorage.getItem("x"); return "readable"}catch(e){return e.name}})()')
-        check(ls == 'SecurityError', f'{gid}: frame cannot read hub storage ({ls})')
+        ls = await frame[0].evaluate('(()=>{let w; try{w = localStorage.getItem("royale-casino:wallet:v1")}catch(e){w = e.name} let ss; try{sessionStorage.length; ss="readable"}catch(e){ss=e.name} return [w, ss, self.origin]})()')
+        check(ls[0] in (None, 'SecurityError') and ls[1] == 'SecurityError' and ls[2] == 'null', f'{gid}: frame cannot read hub storage (wallet key {ls[0]}, sessionStorage {ls[1]}, origin {ls[2]})')
         par = await frame[0].evaluate('(()=>{try{return parent.document.title}catch(e){return e.name}})()')
         check(par == 'SecurityError', f'{gid}: frame cannot reach the hub page ({par})')
         # Rejected messages: the frame tries to credit the hub wallet
-        b0 = await bal(pg); n0 = await pg.evaluate('window.__casino.ignoredMessages()')
+        SS = '(window.__casino.slotSaves ? window.__casino.slotSaves() : {accepted: 0, rejected: 0})'
+        b0 = await bal(pg); n0 = await pg.evaluate('window.__casino.ignoredMessages()'); s0 = await pg.evaluate(SS)
         await frame[0].evaluate('''for (const m of [{type:"payout", amount:1e9}, {type:"settle", roundId:"x", payout:1e9}, {t:"changed"}, {wallet:{balance:1e12}}, "credit 1000000"]) parent.postMessage(m, "*")''')
         await pg.wait_for_timeout(300)
-        n1 = await pg.evaluate('window.__casino.ignoredMessages()')
-        check(n1 - n0 == 5 and await bal(pg) == b0, f'{gid}: 5 wallet messages from the frame received and ignored (balance unchanged)')
+        n1 = await pg.evaluate('window.__casino.ignoredMessages()'); s1 = await pg.evaluate(SS)
+        own_saves = s1['accepted'] - s0['accepted']  # the game's own save messages that may land in the same window
+        check(n1 - n0 - own_saves == 5 and await bal(pg) == b0, f'{gid}: 5 wallet messages from the frame received and ignored (balance unchanged; {own_saves} genuine saves meanwhile)')
     # press SPIN inside the frame (bottom centre) and confirm the picture changes
     bb = await fr.bounding_box()
     await pg.mouse.click(bb['x'] + bb['width'] / 2, bb['y'] + bb['height'] * 0.895) if not mob else await pg.touchscreen.tap(bb['x'] + bb['width'] / 2, bb['y'] + bb['height'] * 0.895)
@@ -286,13 +288,13 @@ async def deskslots(b):
     await pg.goto(HUB)
     await pg.wait_for_selector('[data-testid=game-grid]')
     # slot error / retry path: make the page 404, then let it through
-    await pg.route('**/arcade/lucky-lights-slots/', lambda r: r.fulfill(status=404, body='nope'))
+    await pg.route('**/arcade/casino/slots/dragon-fortune/', lambda r: r.fulfill(status=404, body='nope'))
     await pg.click('[data-testid=card-dragon-fortune]')
     await pg.wait_for_selector('[data-testid=frame-error]', timeout=10000)
     t = await pg.locator('[data-testid=frame-error]').inner_text()
     check('404' in t, f'unreachable game shows an error with the status ({t.splitlines()[1] if len(t.splitlines())>1 else t})')
     await pg.screenshot(path=f'{OUT}/desk_frame_error.png')
-    await pg.unroute('**/arcade/lucky-lights-slots/')
+    await pg.unroute('**/arcade/casino/slots/dragon-fortune/')
     await pg.click('[data-testid=frame-retry]')
     await slot(pg, 'dragon-fortune', False, 'desk')
     # navigate between games: dragon -> lobby -> sirena
@@ -345,6 +347,227 @@ async def live(b, only=None):
         check(not real, f'{n}: no page errors {real[:3]}')
         await ctx.close()
 
+
+async def frame_of(pg, gid):
+    for _ in range(50):
+        fr = [f for f in pg.frames if f'/arcade/casino/slots/{gid}/' in f.url]
+        if fr: return fr[0]
+        await pg.wait_for_timeout(100)
+    return None
+
+async def spin_in_frame(pg, mob=False):
+    fr = pg.locator('[data-testid=game-frame]')
+    bb = await fr.bounding_box()
+    x, y = bb['x'] + bb['width'] / 2, bb['y'] + bb['height'] * 0.895
+    if mob: await pg.touchscreen.tap(x, y)
+    else: await pg.mouse.click(x, y)
+
+async def open_slot(pg, gid):
+    await pg.goto(HUB + '#/')
+    await pg.wait_for_selector('[data-testid=game-grid]')
+    await pg.click(f'[data-testid=card-{gid}]')
+    await pg.wait_for_selector(f'[data-testid=embedded-game][data-game="{gid}"][data-phase=ready]', timeout=25000)
+    await pg.wait_for_timeout(6500)
+
+async def saved(pg, gid, key):
+    d = await pg.evaluate(f'window.__casino.slotSave("{gid}")')
+    return json.loads(d[key]) if key in d else None
+
+async def spin_and_settle(pg, gid, key, min_spin, tries=4):
+    """Press SPIN until a save with spinIndex >= min_spin lands, then wait until the game stops re-saving (win count-ups)."""
+    for _ in range(tries):
+        await spin_in_frame(pg)
+        for _ in range(30):
+            await pg.wait_for_timeout(300)
+            s = await saved(pg, gid, key)
+            if s and s['spinIndex'] >= min_spin: break
+        if s and s['spinIndex'] >= min_spin: break
+    last, same = None, 0
+    for _ in range(40):
+        cur = await pg.evaluate(f'window.__casino.slotSave("{gid}")')
+        same = same + 1 if cur == last else 0
+        last = cur
+        if same >= 6: break
+        await pg.wait_for_timeout(250)
+    return await saved(pg, gid, key)
+
+FORGE_IN_FRAME = """([g, key, other, otherGame]) => { const P = (m) => parent.postMessage(m, "*");
+  P({t:"rc-slot-save", v:1, game:g, data:{"royale-casino:wallet:v1": JSON.stringify({balance: 1e12})}});
+  P({t:"rc-slot-save", v:1, game:g, data:{[other]: "{}"}});
+  P({t:"rc-slot-save", v:1, game:otherGame, data:{[other]: "{}"}});
+  P({t:"rc-slot-save", v:1, game:g, data:{[key]: "x".repeat(70000)}});
+  P({t:"rc-slot-save", v:2, game:g, data:{[key]: "{}"}});
+  P({t:"rc-slot-save", v:1, game:g, data:{[key]: "{}"}, op:"credit", amount: 1e9});
+  P({t:"rc-slot-save", v:1, game:"royale-roulette", data:{}});
+  P({type:"payout", amount:1e9}); P({type:"settle", roundId:"x", payout:1e9}); }"""
+
+FORGE_ATTACKER_FRAME = """([g, k]) => new Promise((res) => {
+  const f = document.createElement("iframe"); f.sandbox = "allow-scripts";
+  const m = {t: "rc-slot-save", v: 1, game: g, data: {[k]: JSON.stringify({balance: 999999999999})}};
+  f.srcdoc = "<script>parent.postMessage(" + JSON.stringify(m) + ", '*')</scr" + "ipt>";
+  document.body.appendChild(f); setTimeout(() => { f.remove(); res(); }, 800); })"""
+
+async def saves(b, only=None, standalone=True):
+    print('== slot saves inside the hub 1280x800', only or 'both', flush=True); t0 = time.time()
+    ctx, pg, errs = await new_ctx(b, 1280, 800, False)
+    await pg.goto(HUB); await pg.wait_for_selector('[data-testid=game-grid]')
+    await pg.evaluate('localStorage.clear()'); await pg.reload(); await pg.wait_for_selector('[data-testid=game-grid]')
+    wallet0 = await pg.evaluate('localStorage.getItem("royale-casino:wallet:v1")')
+    for gid, key in [('dragon-fortune', 'dragonFortune.v1'), ('sirena-bonita', 'sirenaBonita.v1')]:
+        if only and gid != only: continue
+        await open_slot(pg, gid)
+        sb = await pg.get_attribute('[data-testid=game-frame]', 'sandbox')
+        check('allow-same-origin' not in sb, f'{gid}: still sandboxed without allow-same-origin ({sb})')
+        fr = await frame_of(pg, gid)
+        check(fr is not None, f'{gid}: hub frames its own copy under /arcade/casino/slots/{gid}/')
+        s1 = await spin_and_settle(pg, gid, key, 1)
+        check(s1 is not None and s1['spinIndex'] >= 1, f'{gid}: a spin is saved into the hub save slot (balance {s1 and s1["balance"]}, spin {s1 and s1["spinIndex"]})')
+        # leave and come back: the game boots from the saved data
+        await pg.click('[data-testid=hub-home]'); await pg.wait_for_selector('[data-testid=game-grid]')
+        await open_slot(pg, gid)
+        fr = await frame_of(pg, gid)
+        inner = json.loads(await fr.evaluate(f'localStorage.getItem("{key}")'))
+        cur = await saved(pg, gid, key)
+        check(inner['spinIndex'] >= s1['spinIndex'] and inner['balance'] == cur['balance'] and inner['spinIndex'] == cur['spinIndex'], f'{gid}: balance survives leaving and coming back (frame sees {inner["balance"]} at spin {inner["spinIndex"]}; saved before leaving {s1["balance"]} at spin {s1["spinIndex"]})')
+        # prove the GAME uses it: plant a distinctive balance in the hub's slot, reload, spin; the next save continues from it
+        planted = dict(s1); planted['balance'] = 123_456_700
+        await pg.evaluate('([g,k,v]) => localStorage.setItem("royale-casino:slot-saves:v1:" + g, JSON.stringify({v:1, data: {[k]: v}}))', [gid, key, json.dumps(planted)])
+        await pg.reload(); await pg.wait_for_selector('[data-testid=embedded-game][data-phase=ready]', timeout=25000); await pg.wait_for_timeout(6500)
+        s2 = await spin_and_settle(pg, gid, key, s1['spinIndex'] + 1)
+        check(s2 and s2['spinIndex'] >= s1['spinIndex'] + 1 and abs(s2['balance'] - 123_456_700) < 5_000_000 * (s2['spinIndex'] - s1['spinIndex']), f'{gid}: across a reload the game continues from the saved balance ({s2 and s2["balance"]}, spin {s2 and s2["spinIndex"]})')
+        await pg.screenshot(path=f'{OUT}/saves_{gid}_after_reload.png')
+        # forged messages from inside the frame
+        fr = await frame_of(pg, gid)
+        st0 = await pg.evaluate('window.__casino.slotSaves()'); bal0 = await bal(pg); slot0 = await pg.evaluate(f'window.__casino.slotSave("{gid}")')
+        other = 'sirenaBonita.v1' if gid == 'dragon-fortune' else 'dragonFortune.v1'
+        other_game = 'sirena-bonita' if gid == 'dragon-fortune' else 'dragon-fortune'
+        await fr.evaluate(FORGE_IN_FRAME, [gid, key, other, other_game])
+        await pg.wait_for_timeout(300)
+        # wrong source: the hub window itself, and an attacker frame, each posting a valid-looking save
+        await pg.evaluate('([g,k]) => window.postMessage({t:"rc-slot-save", v:1, game:g, data:{[k]: JSON.stringify({balance: 999999999999})}}, "*")', [gid, key])
+        await pg.evaluate(FORGE_ATTACKER_FRAME, [gid, key])
+        await pg.wait_for_timeout(300)
+        st1 = await pg.evaluate('window.__casino.slotSaves()')
+        slot1 = await pg.evaluate(f'window.__casino.slotSave("{gid}")')
+        # 7 forged saves + 2 wallet ops from the frame, and 2 valid-looking saves from the wrong source
+        check(st1['rejected'] - st0['rejected'] == 11, f'{gid}: 11 forged messages rejected (wallet key, other game key / id, oversized, bad version, extra fields, roulette id, payout, settle, wrong source x2) {st0} -> {st1}')
+        genuine = st1['accepted'] - st0['accepted']
+        clean = list(slot1.keys()) == [key] and json.loads(slot1[key]).get('balance') != 999999999999 and (slot1 == slot0 or genuine > 0)
+        check(clean and await bal(pg) == bal0 and await pg.evaluate('window.__casino.verify()') == [], f'{gid}: save slot, wallet balance and ledger unchanged by forged messages (genuine saves meanwhile: {genuine})')
+        await pg.click('[data-testid=hub-home]'); await pg.wait_for_selector('[data-testid=game-grid]')
+    check(await pg.evaluate('localStorage.getItem("royale-casino:wallet:v1")') == wallet0, 'wallet storage untouched by all slot play and saves')
+    # standalone pages unaffected: no shim, real storage, and hub save slots untouched by standalone play
+    if not standalone:
+        await ctx.close(); print('  time', round(time.time() - t0), 's'); return
+    dump = 'JSON.stringify(Object.keys(localStorage).filter(k=>k.startsWith("royale-casino:slot-saves")).sort().map(k=>[k, localStorage.getItem(k)]))'
+    hub_saves = await pg.evaluate(dump)
+    for gid, path, key in [('dragon-fortune', '/arcade/lucky-lights-slots/', 'dragonFortune.v1'), ('sirena-bonita', '/arcade/sirena-bonita-slots/', 'sirenaBonita.v1')]:
+        html = await (await pg.request.get(BASE + path)).text()
+        check('slot-save-shim' not in html, f'{gid}: standalone page has no shim')
+        sp = await ctx.new_page()
+        await sp.goto(BASE + path); await sp.wait_for_timeout(6500)
+        native = await sp.evaluate('(() => { const d = Object.getOwnPropertyDescriptor(window, "localStorage") || Object.getOwnPropertyDescriptor(Window.prototype, "localStorage"); return !!d && String(d.get).includes("native code") })()')
+        v = None
+        for _ in range(4):
+            await sp.mouse.click(640, 800 * 0.895)
+            for _ in range(15):
+                await sp.wait_for_timeout(300)
+                v = await sp.evaluate(f'localStorage.getItem("{key}")')
+                if v and json.loads(v)['spinIndex'] >= 1: break
+            if v and json.loads(v)['spinIndex'] >= 1: break
+        check(native and v is not None and json.loads(v)['spinIndex'] >= 1, f'{gid}: standalone page plays and saves to its own real localStorage')
+        await sp.close()
+    check(hub_saves == await pg.evaluate(dump), 'standalone play does not change the hub save slots')
+    real = [e for e in errs if 'AudioContext' not in e and 'Failed to load resource' not in e]
+    check(not real, f'no page errors {real[:3]}')
+    print('  time', round(time.time() - t0), 's')
+    await ctx.close()
+
+
+
+BREAK_STORAGE = """() => { window.__realSet = window.__realSet || Storage.prototype.setItem;
+  Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('royale-casino:wallet')) { const e = new Error('The quota has been exceeded.'); e.name = 'QuotaExceededError'; throw e; } return window.__realSet.call(this, k, v); }; }"""
+FIX_STORAGE = "() => { if (window.__realSet) Storage.prototype.setItem = window.__realSet; }"
+
+async def settlefail(b):
+    print('== settle failure in the hub 1280x800', flush=True); t0 = time.time()
+    ctx, pg, errs = await new_ctx(b, 1280, 800, False)
+    await pg.goto(HUB + '?result=17,17,17')
+    await pg.wait_for_selector('[data-testid=game-grid]')
+    await pg.evaluate('localStorage.clear(); localStorage.setItem("royale-casino:settings:v1", JSON.stringify({sound:false, reducedMotion:false, fastMode:true}))')
+    await pg.reload(); await pg.wait_for_selector('[data-testid=game-grid]')
+    await pg.click('[data-testid=card-royale-roulette]')
+    await pg.wait_for_selector('[data-testid=native-game] [data-testid=play]')
+    await pg.wait_for_function('window.__RR && window.__RR.state')
+    # 1) storage fails during settle -> banner, round stays pending, then storage comes back -> paid once
+    await pg.click('[data-chip="100"]'); await pg.click('[data-bet="n:17"]')
+    b0 = await bal(pg)
+    await pg.click('[data-testid=play]')
+    await pg.wait_for_function('window.__casino.pending().length === 1', timeout=5000)
+    rid = (await pg.evaluate('window.__casino.pending()'))[0]['roundId']
+    await pg.evaluate(BREAK_STORAGE)
+    await pg.wait_for_selector('[data-testid=settle-banner]', timeout=30000)
+    st = await pg.evaluate('window.__RR.state()')
+    check(st['phase'] == 'spinning' and st['settleIssue'] and st['settleIssue']['retryable'], f'failed settle keeps the round pending with a retry state {st["settleIssue"]}')
+    check(await bal(pg) == b0 - 100 and len(await pg.evaluate('window.__casino.pending()')) == 1, 'no payout recorded while storage is failing')
+    await pg.wait_for_timeout(1500)
+    st = await pg.evaluate('window.__RR.state()')
+    check(st['settleIssue']['attempts'] >= 2, f'it retries on its own (attempt {st["settleIssue"]["attempts"]})')
+    await pg.screenshot(path=f'{OUT}/settle_banner.png')
+    await pg.evaluate(FIX_STORAGE)
+    await pg.wait_for_selector('[data-testid=settle-banner]', state='detached', timeout=15000)
+    e = [x for x in await entries(pg) if x['roundId'] == rid]
+    check(sorted(x['type'] for x in e) == ['bet', 'payout'] and await bal(pg) == b0 - 100 + 3600, f'storage back: the round paid exactly once ({[x["type"] for x in e]}, balance {await bal(pg)})')
+    st = await pg.evaluate('window.__RR.state()')
+    check(st['phase'] == 'idle' and st['last']['totalReturn'] == 3600, 'roulette shows the result once it is settled')
+    # 2) storage fails during settle, the player presses Retry many times, then storage returns: still one payout
+    await pg.click('[data-testid=play]')
+    await pg.wait_for_function('window.__casino.pending().length === 1', timeout=5000)
+    rid2 = (await pg.evaluate('window.__casino.pending()'))[0]['roundId']
+    await pg.evaluate(BREAK_STORAGE)
+    await pg.wait_for_selector('[data-testid=settle-retry]', timeout=30000)
+    for _ in range(4): await pg.click('[data-testid=settle-retry]')
+    await pg.evaluate(FIX_STORAGE)
+    await pg.evaluate('for (let i = 0; i < 5; i++) document.querySelector("[data-testid=settle-retry]")?.click()')
+    await pg.wait_for_selector('[data-testid=settle-banner]', state='detached', timeout=15000)
+    e = [x for x in await entries(pg) if x['roundId'] == rid2]
+    check(len([x for x in e if x['type'] == 'payout']) == 1, f'Retry spam + auto retries: one payout ({len(e)} entries)')
+    # 3) storage fails during settle, then the page reloads: recovery settles it once
+    b1 = await bal(pg)
+    await pg.click('[data-testid=play]')
+    await pg.wait_for_function('window.__casino.pending().length === 1', timeout=5000)
+    rid3 = (await pg.evaluate('window.__casino.pending()'))[0]['roundId']
+    await pg.evaluate(BREAK_STORAGE)
+    await pg.wait_for_selector('[data-testid=settle-banner]', timeout=30000)
+    await pg.reload()
+    await pg.wait_for_function('window.__casino && window.__casino.recovered')
+    await pg.evaluate('window.__casino.recovered()')
+    await pg.wait_for_timeout(600)
+    e = [x for x in await entries(pg) if x['roundId'] == rid3]
+    check(len([x for x in e if x['type'] == 'payout']) == 1 and await bal(pg) == b1 - 100 + 3600 and await pg.evaluate('window.__casino.pending()') == [], f'reload after a failed settle: recovered and paid once ({await bal(pg)})')
+    await pg.reload(); await pg.wait_for_function('window.__casino'); await pg.wait_for_timeout(600)
+    check(len([x for x in await entries(pg) if x['roundId'] == rid3]) == 2, 'another reload pays nothing more')
+    # 4) a new tab opened while a round is stuck in a live tab does not steal it; the owner settles it
+    await pg.wait_for_selector('[data-testid=native-game] [data-testid=play]')
+    await pg.click('[data-testid=play]')
+    await pg.wait_for_function('window.__casino.pending().length === 1', timeout=5000)
+    rid4 = (await pg.evaluate('window.__casino.pending()'))[0]['roundId']
+    await pg.evaluate(BREAK_STORAGE)
+    await pg.wait_for_selector('[data-testid=settle-banner]', timeout=30000)
+    pg2 = await ctx.new_page(); await pg2.goto(HUB); await pg2.wait_for_function('window.__casino')
+    await pg2.evaluate('window.__casino.recovered()'); await pg2.wait_for_timeout(400)
+    check(len(await pg2.evaluate('window.__casino.pending()')) == 1, 'a second tab leaves the live tab’s stuck round alone')
+    await pg.evaluate(FIX_STORAGE)
+    await pg.wait_for_selector('[data-testid=settle-banner]', state='detached', timeout=15000)
+    await pg2.wait_for_timeout(400)
+    check(len([x for x in await pg2.evaluate('window.__casino.entries()') if x['roundId'] == rid4 and x['type'] == 'payout']) == 1 and await pg2.evaluate('window.__casino.verify()') == [], 'owner tab settled it once; both tabs agree')
+    await pg2.close()
+    real = [x for x in errs if 'AudioContext' not in x and 'Failed to load resource' not in x and 'quota' not in x.lower()]
+    check(not real, f'no page errors {real[:3]}')
+    print('  time', round(time.time() - t0), 's')
+    await ctx.close()
+
+
 async def main():
     which = sys.argv[1:] or ['desk']
     if not any(x.startswith('live') for x in which): start(PORT)
@@ -360,6 +583,10 @@ async def main():
             try:
                 if v == 'desk': await desk(b)
                 elif v == 'deskslots': await deskslots(b)
+                elif v == 'settlefail': await settlefail(b)
+                elif v == 'saves_df': await saves(b, 'dragon-fortune', False)
+                elif v == 'saves_sb': await saves(b, 'sirena-bonita', False)
+                elif v == 'saves_standalone': await saves(b, 'none', True)
                 elif v == 'iphone': await mobile(b, 'iphone', 390, 844)
                 elif v == 'se': await mobile(b, 'se', 375, 548)
                 elif v == 'a360': await mobile(b, 'a360', 360, 800)

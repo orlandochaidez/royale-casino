@@ -85,7 +85,7 @@ describe('ledger', () => {
     const w2 = tab(kv);
     expect(w2.balance).toBe(1000);
     expect(w2.integrityIssue).toMatch(/integrity/);
-    expect([...kv.m.keys()].some((k) => k.includes(':corrupt:'))).toBe(true);
+    expect(kv.getItem('royale-casino:wallet:v1:corrupt')).toBe(JSON.stringify(s)); // backup kept, in one slot
     expect(w.balance).toBe(1000);
   });
 
