@@ -273,7 +273,7 @@ async def main():
     async with async_playwright() as p:
         kw = {}
         px = os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy')
-        if 'preview' in which and px:  # sandbox egress goes through an authenticating proxy
+        if 'preview' in which and px and '127.0.0.1' not in os.environ.get('BASE', ''):  # sandbox egress goes through an authenticating proxy
             from urllib.parse import urlparse
             u = urlparse(px)
             kw['proxy'] = {'server': f'{u.scheme}://{u.hostname}:{u.port}', 'username': u.username or '', 'password': u.password or ''}
