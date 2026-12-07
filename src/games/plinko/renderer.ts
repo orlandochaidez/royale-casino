@@ -92,11 +92,19 @@ function mix(a: string, b: string, t: number) {
   const c = (s: number) => Math.round(((x >> s) & 255) + (((y >> s) & 255) - ((x >> s) & 255)) * t);
   return '#' + ((1 << 24) | (c(16) << 16) | (c(8) << 8) | c(0)).toString(16).slice(1);
 }
-/** Bucket colour from the centre (cool cyan/purple) through green to hot pink at the edges. */
+/** Bucket colour from the centre (purple) through cyan, neon green and amber to hot pink at the edges. */
+const STOPS: [number, string][] = [
+  [0, '#7B5CFF'],
+  [0.3, '#3DF2FF'],
+  [0.55, '#00FF66'],
+  [0.8, '#FFB13D'],
+  [1, '#FF1493'],
+];
 export function bucketColor(b: number, rows: number) {
   const t = Math.abs(b - rows / 2) / (rows / 2);
-  if (t < 0.5) return mix('#7B5CFF', GREEN, t / 0.5);
-  return mix(GREEN, PINK, (t - 0.5) / 0.5);
+  for (let i = 1; i < STOPS.length; i++)
+    if (t <= STOPS[i][0]) return mix(STOPS[i - 1][1], STOPS[i][1], (t - STOPS[i - 1][0]) / (STOPS[i][0] - STOPS[i - 1][0]));
+  return STOPS[STOPS.length - 1][1];
 }
 
 export class PlinkoRenderer {
@@ -400,7 +408,7 @@ export class PlinkoRenderer {
     const top = bucketTop(n);
     const bw = this.scale * 0.9;
     const bh = BUCKET_H * this.scale;
-    const size = Math.max(7, Math.min(13, bw * 0.3));
+    const size = Math.min(14, Math.max(8, bw * 0.34));
     for (let b = 0; b <= n; b++) {
       const c = this.toPx(bucketX(n, b), top);
       const color = bucketColor(b, n);
@@ -429,8 +437,9 @@ export class PlinkoRenderer {
       g.fill();
       g.fillStyle = 'rgba(0,0,0,0.25)';
       g.fillRect(x + 2, y + bh - 3, bw - 4, 2);
-      const label = this.mult[b] !== undefined ? bucketLabel(this.mult[b], bw, size) : '';
-      g.font = `800 ${size}px Inter, system-ui, sans-serif`;
+      const fit = this.mult[b] !== undefined ? fitLabel(g, this.mult[b], bw - 3, size) : { text: '', size };
+      const label = fit.text;
+      g.font = `800 ${fit.size}px Inter, system-ui, sans-serif`;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
       g.fillStyle = '#081018';
@@ -447,6 +456,16 @@ function roundRect(g: CanvasRenderingContext2D, x: number, y: number, w: number,
   g.arcTo(x, y + h, x, y, r);
   g.arcTo(x, y, x + w, y, r);
   g.closePath();
+}
+
+/** The truthful multiplier that fits the bucket: with ×, then without, then at a smaller font (never below 6px). */
+function fitLabel(g: CanvasRenderingContext2D, bp: number, width: number, size: number) {
+  const cands = [formatMultiplier(bp), formatMultiplier(bp, ''), formatMultiplier(bp, '').replace(/^0\./, '.')];
+  for (let s = size; s >= 6; s -= 0.5) {
+    g.font = `800 ${s}px Inter, system-ui, sans-serif`;
+    for (const c of cands) if (g.measureText(c).width <= width) return { text: c, size: s };
+  }
+  return { text: bucketLabel(bp, width, 6), size: 6 };
 }
 
 /** Bucket label that fits: "0.75×", "1000×"; drops the × on narrow buckets, "1K" for 1000 on the narrowest. */

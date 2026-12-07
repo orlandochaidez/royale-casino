@@ -85,6 +85,8 @@ h1, h2, h3, p { margin: 0; }
 .cz-card { display: flex; flex-direction: column; text-decoration: none; background: var(--cz-panel); border-radius: 14px; overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.05); transition: transform 0.18s, box-shadow 0.18s; }
 .cz-card:hover { transform: translateY(-3px); box-shadow: 0 14px 34px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(0, 231, 1, 0.35); }
 .cz-card-art { position: relative; height: 150px; display: grid; place-items: center; }
+.cz-card-plinko { width: 210px; max-width: 92%; height: 140px; filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.55)); }
+.cz-preview { border-color: rgba(255, 20, 147, 0.5) !important; }
 .cz-card-wheel { width: 118px; height: 118px; filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.55)); animation: cz-spin 24s linear infinite; }
 .cz-card-logo { max-width: 78%; max-height: 120px; object-fit: contain; filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.6)); }
 .cz-card-glyph { font-size: 66px; filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.5)); }

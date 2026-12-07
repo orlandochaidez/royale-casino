@@ -11,13 +11,15 @@ import type { ComponentType } from 'react';
 // Pure settlement function only (tiny); the roulette UI itself loads when the game opens.
 import { payoutForRoundExact, stakeForRoundExact } from '@roulette/engine/GameEngine';
 import { HUB_ROULETTE_LIMITS, ROULETTE_MAX_RETURN_MULTIPLE, limitIssue, type BetLimits } from '@roulette/engine/limits';
+import { resolveRound as plinkoResolve, stakeOfRound as plinkoStake, validateRound as plinkoValidate } from './plinko/engine';
+import { MAX_MULTIPLIER_BP } from './plinko/tables';
 import type { GamePolicy } from '../wallet/Wallet';
 import type { SlotSavePolicy } from '../slots/saveBridge';
 
 /**
  * Per-game bet rules, one entry per game (Royale Coins, whole coins). Native games read their own entry; the wallet
- * enforces minStake/maxStake per round and the return cap. Blackjack and Plinko are configuration only: they are not
- * built yet and cannot bet (the wallet only accepts registered native-verified games).
+ * enforces minStake/maxStake per round and the return cap. Blackjack is configuration only: it is not built yet and
+ * cannot bet (the wallet only accepts registered native-verified games).
  */
 export interface GameBetConfig extends BetLimits {
   /** Highest total return of one round as a multiple of its stake (wallet cap). */
@@ -26,7 +28,7 @@ export interface GameBetConfig extends BetLimits {
   rules: Record<string, string | number | boolean | number[] | string[]>;
 }
 
-export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'plinko', GameBetConfig> = {
+export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko', GameBetConfig> = {
   'royale-roulette': {
     ...HUB_ROULETTE_LIMITS, // presets 10K, 50K, 100K, 500K, 1M, 5M, 10M, 50M, 100M; 10K-100M per spot; 1B per round
     maxReturnMultiple: ROULETTE_MAX_RETURN_MULTIPLE,
@@ -42,13 +44,15 @@ export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'plinko', Game
     maxReturnMultiple: 2.5,
     rules: { decks: 6, blackjackPays: '3:2', dealerHitsSoft17: false, maxSplitHands: 4, doubleAfterSplit: true, surrender: 'late', insurance: true },
   },
-  plinko: {
+  // One ball = one round: stake 10K-100M. Highest multiplier anywhere is 1000x (high risk, 16 rows), so the wallet cap
+  // is 1000x the stake; every payout is also recomputed exactly from the stored path (resolveRound).
+  'royale-plinko': {
     minBet: 10_000,
     maxBet: 100_000_000,
     maxRoundStake: 100_000_000,
-    presets: [10_000, 50_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000],
-    maxReturnMultiple: 1000,
-    rules: { rows: [8, 12, 16], risk: ['low', 'medium', 'high'], defaultRows: 12, defaultRisk: 'medium', maxMultiplier: 1000 },
+    presets: [10_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000],
+    maxReturnMultiple: MAX_MULTIPLIER_BP / 10_000,
+    rules: { rows: [8, 10, 12, 14, 16], risk: ['low', 'medium', 'high'], defaultRows: 12, defaultRisk: 'medium', maxMultiplier: MAX_MULTIPLIER_BP / 10_000, multiplierUnit: 'basis points', rounding: 'floor' },
   },
 };
 
@@ -68,7 +72,7 @@ interface BaseGame {
   /** Card art: a CSS background (gradient, optionally over an image the game already ships), a glyph for menus,
    * and optionally the game's own logo image or a built-in SVG. `thumb` is a real screenshot of the game
    * (public/thumbs, made by scripts/make_thumbs.py) shown on top; if it fails to load, the art underneath shows. */
-  art: { bg: string; glyph: string; image?: string; logo?: string; svg?: 'roulette'; thumb?: string };
+  art: { bg: string; glyph: string; image?: string; logo?: string; svg?: 'roulette' | 'plinko'; thumb?: string };
   badge?: string;
 }
 
@@ -128,6 +132,22 @@ export const GAMES: GameConfig[] = [
     standaloneUrl: '/arcade/royale-roulette/',
   },
   {
+    id: 'royale-plinko',
+    name: 'Royale Plinko',
+    tagline: 'Drop neon balls through the pegs. Up to 1000×.',
+    category: 'Arcade',
+    trust: 'native-verified',
+    badge: 'Shared wallet',
+    art: { bg: 'radial-gradient(circle at 50% 30%, #2a1a5e 0%, #121a35 50%, #080d1a 100%)', glyph: '🔻', svg: 'plinko' },
+    maxReturnMultiple: BET_CONFIG['royale-plinko'].maxReturnMultiple,
+    betConfig: BET_CONFIG['royale-plinko'],
+    // Exact BigInt payout from the stored path, rows and risk: settles interrupted drops and verifies every live payout.
+    resolvePending: (meta) => plinkoResolve(meta),
+    stakeOf: (meta) => plinkoStake(meta),
+    validateRound: (meta) => plinkoValidate(meta),
+    load: () => import('./PlinkoNative'),
+  },
+  {
     id: 'dragon-fortune',
     name: 'Dragon Fortune',
     tagline: 'Lucky Lights 5-reel slot with four jackpots.',
@@ -175,7 +195,6 @@ export const GAMES: GameConfig[] = [
 
 export const COMING_SOON = [
   { id: 'blackjack', name: 'Blackjack', glyph: '🂡' },
-  { id: 'plinko', name: 'Plinko', glyph: '🔻' },
   { id: 'crash', name: 'Crash', glyph: '📈' },
 ];
 
