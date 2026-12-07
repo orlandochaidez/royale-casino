@@ -146,7 +146,7 @@ async def mobile(b, name, w, h):
     await pg.evaluate('localStorage.clear(); localStorage.setItem("royale-casino:settings:v1", JSON.stringify({sound:true, reducedMotion:false, fastMode:true}))')
     await pg.reload(); await pg.wait_for_selector('[data-testid=game-grid]'); await pg.wait_for_timeout(500)
     await no_overflow(pg, 'lobby')
-    check(await pg.locator('[data-testid^=card-]').count() == 3, '3 game cards')
+    check(await pg.locator('[data-testid^=card-]').count() == 4, '4 game cards (Roulette, Plinko, two slots)')
     for sel in ['[data-testid=menu-open]', '[data-testid=hub-balance]', '[data-testid=open-profile]']:
         bb = await pg.locator(sel).bounding_box()
         check(bb and bb['x'] >= 0 and bb['x'] + bb['width'] <= w and bb['y'] >= 0, f'{sel} on screen')
