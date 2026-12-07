@@ -525,15 +525,17 @@ describe('verified payouts and bet limits (hub policies)', () => {
     expect(hubResolvers()['royale-roulette'](meta({ 'n:3': 100_000_000 }, 3))).toBe(3_600_000_000n);
   });
 
-  it('per-game bet config: roulette presets 10K-100M; blackjack and plinko have their own rules and cannot bet yet', async () => {
+  it('per-game bet config: roulette presets 10K-100M; blackjack and plinko have their own rules; only built games can bet', async () => {
     const r = BET_CONFIG['royale-roulette'];
     expect(r.presets[0]).toBe(10_000);
     expect(r.presets.at(-1)).toBe(100_000_000);
     expect(r).toMatchObject({ minBet: 10_000, maxBet: 100_000_000, maxRoundStake: 1_000_000_000, maxReturnMultiple: 36 });
     expect(BET_CONFIG.blackjack.rules).toMatchObject({ blackjackPays: '3:2', decks: 6 });
-    expect(BET_CONFIG.plinko.rules).toMatchObject({ rows: [8, 12, 16] });
-    expect(BET_CONFIG.blackjack.rules).not.toEqual(BET_CONFIG.plinko.rules);
+    expect(BET_CONFIG['royale-plinko'].rules).toMatchObject({ rows: [8, 10, 12, 14, 16], risk: ['low', 'medium', 'high'] });
+    expect(BET_CONFIG.blackjack.rules).not.toEqual(BET_CONFIG['royale-plinko'].rules);
+    // Blackjack is still not built; Plinko is registered as the native game 'royale-plinko' (a bare 'plinko' id cannot bet)
     expect(GAMES.some((g) => g.id === 'blackjack' || g.id === 'plinko')).toBe(false);
+    expect(GAMES.find((g) => g.id === 'royale-plinko')?.trust).toBe('native-verified');
     const w = hubTab(new MemKV());
     for (const id of ['blackjack', 'plinko', 'dragon-fortune', 'sirena-bonita'])
       expect(await w.reserve(id, { roundId: rid(), stake: 10_000, meta: {} })).toEqual({ ok: false, reason: 'untrusted-game' });

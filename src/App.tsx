@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement } from 'react';
 import { GAMES, COMING_SOON, getGame, type GameConfig, type NativeGame, type NativeModuleProps } from './games/registry';
 import { EmbeddedFrame } from './games/EmbeddedFrame';
 import { wallet, useWallet, useSettings, setSettings, useProfile, setProfile, AVATARS, store } from './state/casino';
@@ -6,6 +6,7 @@ import type { LedgerEntry } from './wallet/ledger';
 import { RCAmount } from '@roulette/components/RCAmount';
 import { formatRCCompact } from '@roulette/engine/rc';
 import { economyConfig } from './economy/config';
+import { IS_PREVIEW } from './state/storage';
 
 export const DISCLAIMER = 'Virtual credits only. No monetary value. Not real gambling.';
 const count = (n: number) => n.toLocaleString('en-US');
@@ -245,6 +246,11 @@ function Home({ onPanel }: { onPanel: (p: 'settings' | 'profile') => void }) {
           {w.integrityIssue}
         </div>
       )}
+      {IS_PREVIEW && (
+        <div className="cz-banner cz-preview" role="status" data-testid="preview-banner">
+          Preview build. It uses its own test wallet on this device, separate from your live casino balance.
+        </div>
+      )}
       <MigrationOffer />
       <section className="cz-hero">
         <div className="cz-hero-glow" aria-hidden />
@@ -311,6 +317,8 @@ function GameCard({ g }: { g: GameConfig }) {
       <div className="cz-card-art" style={{ background: g.art.image ? `url("${g.art.image}") center 30% / cover no-repeat, ${g.art.bg}` : g.art.bg }}>
         {g.art.svg === 'roulette' ? (
           <RouletteArt />
+        ) : g.art.svg === 'plinko' ? (
+          <PlinkoArt />
         ) : g.art.logo ? (
           <img className="cz-card-logo" src={g.art.logo} alt="" loading="lazy" onError={(e) => ((e.currentTarget.style.display = 'none'))} />
         ) : (
@@ -333,6 +341,48 @@ function GameCard({ g }: { g: GameConfig }) {
         </span>
       </div>
     </a>
+  );
+}
+
+/** Card art for Royale Plinko: neon peg triangle, two balls with trails, multiplier buckets (original SVG). */
+function PlinkoArt() {
+  const rows = 7;
+  const pegs: ReactElement[] = [];
+  for (let r = 0; r < rows; r++)
+    for (let j = 0; j < r + 3; j++) {
+      const x = 100 + (j - (r + 2) / 2) * 15;
+      const y = 22 + r * 13;
+      pegs.push(<circle key={`${r}-${j}`} cx={x} cy={y} r="2.5" fill="#fff" filter="url(#pkglow)" />);
+    }
+  const bcol = ['#FF1493', '#FFB13D', '#00FF66', '#3DF2FF', '#7B5CFF', '#3DF2FF', '#00FF66', '#FFB13D', '#FF1493'];
+  return (
+    <svg className="cz-card-plinko" viewBox="0 0 200 140" aria-hidden>
+      <defs>
+        <filter id="pkglow" x="-200%" y="-200%" width="500%" height="500%">
+          <feGaussianBlur stdDeviation="1.6" result="b" />
+          <feMerge>
+            <feMergeNode in="b" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <linearGradient id="pktrail" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#00FF66" stopOpacity="0" />
+          <stop offset="1" stopColor="#00FF66" stopOpacity="0.8" />
+        </linearGradient>
+        <linearGradient id="pktrail2" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#FF1493" stopOpacity="0" />
+          <stop offset="1" stopColor="#FF1493" stopOpacity="0.8" />
+        </linearGradient>
+      </defs>
+      {pegs}
+      <path d="M100 6 Q 98 20 92.5 26 Q 88 33 85 39" stroke="url(#pktrail)" strokeWidth="4" fill="none" strokeLinecap="round" />
+      <circle cx="85" cy="40" r="5.6" fill="#00FF66" filter="url(#pkglow)" />
+      <path d="M115 52 Q 119 60 122.5 66 Q 126 74 130 79" stroke="url(#pktrail2)" strokeWidth="4" fill="none" strokeLinecap="round" />
+      <circle cx="130" cy="80" r="5.6" fill="#FF1493" filter="url(#pkglow)" />
+      {bcol.map((c, i) => (
+        <rect key={i} x={100 + (i - 4) * 15 - 6.5} y="111" width="13" height="11" rx="3" fill={c} filter="url(#pkglow)" />
+      ))}
+    </svg>
   );
 }
 
