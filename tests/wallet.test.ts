@@ -55,50 +55,50 @@ const meta17 = { result: 17, bets: { 'n:17': 10 } }; // pays 360
 describe('ledger', () => {
   it('starts with a starting-credits entry and verifies', () => {
     const w = tab(new MemKV());
-    expect(w.balance).toBe(1000);
+    expect(w.balance).toBe(BigInt(1000));
     expect(w.entries()).toHaveLength(1);
-    expect(w.entries()[0]).toMatchObject({ type: 'refill', amount: 1000, balanceAfter: 1000, seq: 1 });
+    expect(w.entries()[0]).toMatchObject({ type: 'refill', amount: '1000', balanceAfter: '1000', seq: 1 });
     expect(w.verify()).toEqual([]);
   });
 
   it('records bet then payout with id, roundId, gameId, type, amount, balanceAfter, timestamp', async () => {
     const w = tab(new MemKV());
     const rid = uuid();
-    expect(await w.reserve('royale-roulette', { roundId: rid, stake: 10, meta: meta17 })).toEqual({ ok: true, balance: 990 });
+    expect(await w.reserve('royale-roulette', { roundId: rid, stake: 10, meta: meta17 })).toEqual({ ok: true, balance: 990n });
     expect(w.pendingRounds()).toHaveLength(1);
-    expect(await w.settle('royale-roulette', rid, 360)).toEqual({ ok: true, already: false, balance: 1350 });
+    expect(await w.settle('royale-roulette', rid, 360)).toEqual({ ok: true, already: false, balance: 1350n });
     const [pay, bet] = w.entries();
     for (const e of [pay, bet]) for (const k of ['id', 'roundId', 'gameId', 'type', 'amount', 'balanceAfter', 'timestamp']) expect(e).toHaveProperty(k);
-    expect(bet).toMatchObject({ type: 'bet', amount: 10, balanceAfter: 990, roundId: rid });
-    expect(pay).toMatchObject({ type: 'payout', amount: 360, balanceAfter: 1350, roundId: rid });
+    expect(bet).toMatchObject({ type: 'bet', amount: '10', balanceAfter: '990', roundId: rid });
+    expect(pay).toMatchObject({ type: 'payout', amount: '360', balanceAfter: '1350', roundId: rid });
     expect(w.pendingRounds()).toHaveLength(0);
   });
 
   it('detects edits to the stored ledger and resets with a notice', () => {
     const kv = new MemKV();
     const w = tab(kv);
-    const s = JSON.parse(kv.getItem('royale-casino:wallet:v1')!);
+    const s = JSON.parse(kv.getItem('royale-casino:wallet:v2')!);
     s.entries[0].amount = 99_999_999;
     s.entries[0].balanceAfter = 99_999_999;
-    kv.setItem('royale-casino:wallet:v1', JSON.stringify(s));
+    kv.setItem('royale-casino:wallet:v2', JSON.stringify(s));
     expect(verifyState(s).length).toBeGreaterThan(0);
     const w2 = tab(kv);
-    expect(w2.balance).toBe(1000);
+    expect(w2.balance).toBe(BigInt(1000));
     expect(w2.integrityIssue).toMatch(/integrity/);
-    expect([...kv.m.keys()].some((k) => k.includes(':corrupt:'))).toBe(true);
-    expect(w.balance).toBe(1000);
+    expect(kv.getItem('royale-casino:wallet:v2:corrupt')).toBe(JSON.stringify(s)); // backup kept, in one slot
+    expect(w.balance).toBe(BigInt(1000));
   });
 
   it('a recomputed-hash edit passes the check (documented limit: storage the player controls)', () => {
     const kv = new MemKV();
     tab(kv);
-    const s = JSON.parse(kv.getItem('royale-casino:wallet:v1')!);
+    const s = JSON.parse(kv.getItem('royale-casino:wallet:v2')!);
     const e = s.entries[0];
-    e.amount = e.balanceAfter = 5_000_000;
+    e.amount = e.balanceAfter = '5000000';
     const { hash: _h, ...rest } = e;
     e.hash = entryHash(rest);
-    kv.setItem('royale-casino:wallet:v1', JSON.stringify(s));
-    expect(tab(kv).balance).toBe(5_000_000);
+    kv.setItem('royale-casino:wallet:v2', JSON.stringify(s));
+    expect(tab(kv).balance).toBe(BigInt(5_000_000));
   });
 });
 
@@ -110,7 +110,7 @@ describe('rounds', () => {
     const rs = await Promise.all([w.settle('royale-roulette', rid, 360), w.settle('royale-roulette', rid, 360), w.settle('royale-roulette', rid, 360)]);
     expect(rs.filter((r) => r.ok && !r.already)).toHaveLength(1);
     expect(await w.settle('royale-roulette', rid, 360)).toMatchObject({ ok: true, already: true });
-    expect(w.balance).toBe(1350);
+    expect(w.balance).toBe(BigInt(1350));
     expect(w.entries().filter((e) => e.type === 'payout')).toHaveLength(1);
   });
 
@@ -137,7 +137,7 @@ describe('rounds', () => {
     const rid = uuid();
     await w.reserve('royale-roulette', { roundId: rid, stake: 10, meta: meta17 });
     expect(await w.settle('sirena-bonita', rid, 360)).toEqual({ ok: false, reason: 'untrusted-game' });
-    expect(w.balance).toBe(990);
+    expect(w.balance).toBe(BigInt(990));
   });
 });
 
@@ -155,13 +155,13 @@ describe('refresh mid-round', () => {
     const b = tab(kv, { tabId: 'tab-B', isTabAlive });
     alive.add('tab-B');
     expect(b.pendingRounds()).toHaveLength(1);
-    expect(await b.recover(resolvers)).toEqual([{ roundId: rid, payout: 360 }]);
-    expect(b.balance).toBe(1350);
+    expect(await b.recover(resolvers)).toEqual([{ roundId: rid, payout: 360n }]);
+    expect(b.balance).toBe(BigInt(1350));
     // A second reload, a second recover, and the late callback from the old page all pay nothing.
     const c = tab(kv, { tabId: 'tab-C', isTabAlive });
     expect(await c.recover(resolvers)).toEqual([]);
     expect(await a.settle('royale-roulette', rid, 360)).toMatchObject({ ok: true, already: true });
-    expect(c.balance).toBe(1350);
+    expect(c.balance).toBe(BigInt(1350));
     expect(c.entries().filter((e) => e.type === 'payout')).toHaveLength(1);
   });
 
@@ -173,7 +173,7 @@ describe('refresh mid-round', () => {
     const b = tab(kv, { tabId: 'tab-B', isTabAlive: async () => true });
     expect(await b.recover(resolvers)).toEqual([]);
     expect(await a.recover(resolvers)).toEqual([]);
-    expect(await a.recover(resolvers, { gameId: 'royale-roulette' })).toEqual([{ roundId: rid, payout: 360 }]);
+    expect(await a.recover(resolvers, { gameId: 'royale-roulette' })).toEqual([{ roundId: rid, payout: 360n }]);
   });
 
   it('refunds the stake if a pending round’s data cannot be read', async () => {
@@ -182,7 +182,7 @@ describe('refresh mid-round', () => {
     await a.reserve('royale-roulette', { roundId: uuid(), stake: 10, meta: { garbage: true } });
     const b = tab(kv, { isTabAlive: async () => false });
     await b.recover(resolvers);
-    expect(b.balance).toBe(1000);
+    expect(b.balance).toBe(BigInt(1000));
   });
 });
 
@@ -198,8 +198,8 @@ describe('concurrent tabs', () => {
       b.reserve('royale-roulette', { roundId: uuid(), stake: 700, meta: meta17 }),
     ]);
     expect(res.filter((r) => r.ok)).toHaveLength(1);
-    expect(a.balance).toBe(300);
-    expect(b.balance).toBe(300); // b re-read storage / got the channel ping
+    expect(a.balance).toBe(BigInt(300));
+    expect(b.balance).toBe(BigInt(300)); // b re-read storage / got the channel ping
     expect(a.verify()).toEqual([]);
   });
 
@@ -215,7 +215,7 @@ describe('concurrent tabs', () => {
     }
     await Promise.all(ops);
     tabs.forEach((t) => t.refresh());
-    expect(tabs.map((t) => t.balance)).toEqual([106_000, 106_000, 106_000]);
+    expect(tabs.map((t) => t.balance)).toEqual([106_000n, 106_000n, 106_000n]);
     expect(tabs[0].entries().filter((e) => e.type === 'payout')).toHaveLength(60);
     expect(tabs[0].verify()).toEqual([]);
   });
@@ -228,9 +228,9 @@ describe('concurrent tabs', () => {
     const r1 = uuid();
     const r2 = uuid();
     const orig = kv.getItem.bind(kv);
-    const snap = orig('royale-casino:wallet:v1');
+    const snap = orig('royale-casino:wallet:v2');
     let reads = 0;
-    kv.getItem = (k: string) => (k === 'royale-casino:wallet:v1' && reads++ < 2 ? snap : orig(k));
+    kv.getItem = (k: string) => (k === 'royale-casino:wallet:v2' && reads++ < 2 ? snap : orig(k));
     await Promise.all([a.reserve('royale-roulette', { roundId: r1, stake: 700, meta: {} }), b.reserve('royale-roulette', { roundId: r2, stake: 700, meta: {} })]);
     kv.getItem = orig;
     // One write overwrote the other: a lost update. The hub never runs without a lock (Web Locks or the fallback).
@@ -246,7 +246,7 @@ describe('messages from embedded games', () => {
     const w = tab(kv, { channel: bus.make() });
     const attacker = bus.make();
     for (const msg of [{ t: 'changed', balance: 1e9 }, { type: 'payout', amount: 1e9 }, { t: 'credit', amount: 5000 }, 'credit 1000000', null]) attacker.postMessage(msg);
-    expect(w.balance).toBe(1000);
+    expect(w.balance).toBe(BigInt(1000));
     expect(w.entries()).toHaveLength(1);
   });
 
@@ -258,7 +258,7 @@ describe('messages from embedded games', () => {
     const w = tab(new MemKV());
     for (const data of [{ type: 'settle', roundId: 'x', payout: 1e9 }, { type: 'refill' }, { wallet: { balance: 1e12 } }]) listeners.forEach((f) => f({ data, origin: 'null' }));
     expect(ignoredMessageCount()).toBe(3);
-    expect(w.balance).toBe(1000);
+    expect(w.balance).toBe(BigInt(1000));
     delete (globalThis as any).window;
   });
 });
@@ -274,8 +274,8 @@ describe('refill and compaction', () => {
     await w.settle('royale-roulette', rid, 0);
     expect(w.canRefill()).toBe(true);
     expect(await w.refill()).toBe(true);
-    expect(w.balance).toBe(1000);
-    expect(w.entries()[0]).toMatchObject({ type: 'refill', amount: 950, note: 'free refill' });
+    expect(w.balance).toBe(BigInt(1000));
+    expect(w.entries()[0]).toMatchObject({ type: 'refill', amount: '950', note: 'free refill' });
   });
 
   it('compacts old settled entries into a checkpoint and still refuses settled rounds', async () => {
@@ -292,10 +292,10 @@ describe('refill and compaction', () => {
     await w.reserve('royale-roulette', { roundId: open, stake: 10, meta: meta17 });
     expect(w.entries().length).toBeLessThanOrEqual(41);
     expect(w.verify()).toEqual([]);
-    expect(w.balance).toBe(10_000 + 400 - 10);
+    expect(w.balance).toBe(BigInt(10_000 + 400 - 10));
     expect(await w.settle('royale-roulette', ids[0], 20)).toMatchObject({ ok: true, already: true });
     expect(await w.reserve('royale-roulette', { roundId: ids[0], stake: 10, meta: {} })).toMatchObject({ ok: false, reason: 'duplicate-round' });
     expect(await w.settle('royale-roulette', open, 20)).toMatchObject({ ok: true, already: false });
-    expect(tab(kv).balance).toBe(10_000 + 410);
+    expect(tab(kv).balance).toBe(BigInt(10_000 + 410));
   });
 });

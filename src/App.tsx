@@ -1,11 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement } from 'react';
 import { GAMES, COMING_SOON, getGame, type GameConfig, type NativeGame, type NativeModuleProps } from './games/registry';
 import { EmbeddedFrame } from './games/EmbeddedFrame';
 import { wallet, useWallet, useSettings, setSettings, useProfile, setProfile, AVATARS, store } from './state/casino';
 import type { LedgerEntry } from './wallet/ledger';
+import { RCAmount } from '@roulette/components/RCAmount';
+import { formatRCCompact } from '@roulette/engine/rc';
+import { economyConfig } from './economy/config';
+import { IS_PREVIEW } from './state/storage';
 
 export const DISCLAIMER = 'Virtual credits only. No monetary value. Not real gambling.';
-const fmt = (n: number) => n.toLocaleString('en-US');
+const count = (n: number) => n.toLocaleString('en-US');
 
 type Route = { name: 'home' } | { name: 'history' } | { name: 'play'; id: string };
 
@@ -72,7 +76,7 @@ export default function App() {
   if (route.name === 'play') {
     const g = getGame(route.id)!;
     return (
-      <div className="cz-stage" ref={stageRef} data-testid="game-stage">
+      <div className="cz-stage cz-enter-stage" ref={stageRef} data-testid="game-stage">
         {g.trust === 'native-verified' ? (
           <NativeHost game={g} onExit={exitGame} onFullscreen={fullscreen} />
         ) : (
@@ -86,7 +90,9 @@ export default function App() {
     <div className="cz-app">
       <TopBar route={route} onMenu={() => setMenu(true)} onPanel={setPanel} />
       <main className="cz-scroll" data-testid="hub-scroll">
-        {route.name === 'home' ? <Home onPanel={setPanel} /> : <History />}
+        <div className="cz-view" key={route.name}>
+          {route.name === 'home' ? <Home onPanel={setPanel} /> : <History />}
+        </div>
         <footer className="cz-footer">
           <p className="cz-disclaimer" data-testid="disclaimer">
             {DISCLAIMER}
@@ -144,9 +150,7 @@ function WalletPill() {
   return (
     <div className="cz-wallet" title={DISCLAIMER}>
       <span className="cz-coin">◆</span>
-      <span data-testid="hub-balance" data-value={w.balance}>
-        {fmt(w.balance)}
-      </span>
+      <RCAmount value={w.balance} testId="hub-balance" align="end" unit />
       {w.canRefill() && (
         <button type="button" className="cz-refill" data-testid="hub-refill" onClick={() => void w.refill()}>
           Free refill
@@ -242,6 +246,12 @@ function Home({ onPanel }: { onPanel: (p: 'settings' | 'profile') => void }) {
           {w.integrityIssue}
         </div>
       )}
+      {IS_PREVIEW && (
+        <div className="cz-banner cz-preview" role="status" data-testid="preview-banner">
+          Preview build. It uses its own test wallet on this device, separate from your live casino balance.
+        </div>
+      )}
+      <MigrationOffer />
       <section className="cz-hero">
         <div className="cz-hero-glow" aria-hidden />
         <div className="cz-hero-text">
@@ -254,7 +264,7 @@ function Home({ onPanel }: { onPanel: (p: 'settings' | 'profile') => void }) {
           <h1>
             Spin. Stack. <span>Play free.</span>
           </h1>
-          <p className="cz-muted">One wallet of virtual credits for every native game, plus your favorite slots, all in one lobby.</p>
+          <p className="cz-muted">One wallet of Royale Coins (RC) for every native game, plus your favorite slots, all in one lobby.</p>
           <div className="cz-row">
             <a className="cz-btn cz-btn-green cz-btn-lg" href={`#/play/${featured.id}`} data-testid="hero-play">
               Play {featured.name}
@@ -265,11 +275,11 @@ function Home({ onPanel }: { onPanel: (p: 'settings' | 'profile') => void }) {
           </div>
         </div>
         <div className="cz-hero-card">
-          <p className="cz-muted cz-small">Casino credits</p>
+          <p className="cz-muted cz-small">Royale Coins</p>
           <p className="cz-hero-bal">
-            <span className="cz-coin">◆</span> {fmt(w.balance)}
+            <span className="cz-coin">◆</span> <RCAmount value={w.balance} testId="hero-balance" align="start" unit />
           </p>
-          <p className="cz-muted cz-small">Shared by native games. Free refill below {fmt(Math.floor(w.startingBalance / 10))}.</p>
+          <p className="cz-muted cz-small">Shared by native games. Free refill below {formatRCCompact(w.refillThreshold)} RC.</p>
         </div>
       </section>
 
@@ -303,10 +313,12 @@ function Home({ onPanel }: { onPanel: (p: 'settings' | 'profile') => void }) {
 
 function GameCard({ g }: { g: GameConfig }) {
   return (
-    <a className="cz-card" href={`#/play/${g.id}`} data-testid={`card-${g.id}`}>
+    <a className="cz-card" href={`#/play/${g.id}`} data-testid={`card-${g.id}`} aria-label={`Play ${g.name}`}>
       <div className="cz-card-art" style={{ background: g.art.image ? `url("${g.art.image}") center 30% / cover no-repeat, ${g.art.bg}` : g.art.bg }}>
         {g.art.svg === 'roulette' ? (
           <RouletteArt />
+        ) : g.art.svg === 'plinko' ? (
+          <PlinkoArt />
         ) : g.art.logo ? (
           <img className="cz-card-logo" src={g.art.logo} alt="" loading="lazy" onError={(e) => ((e.currentTarget.style.display = 'none'))} />
         ) : (
@@ -314,6 +326,8 @@ function GameCard({ g }: { g: GameConfig }) {
             {g.art.glyph}
           </span>
         )}
+        {g.art.thumb && <img className="cz-card-thumb" src={g.art.thumb} alt="" loading="lazy" decoding="async" onError={(e) => (e.currentTarget.style.display = 'none')} />}
+        <span className="cz-card-shade" aria-hidden />
         <span className={`cz-badge ${g.trust === 'native-verified' ? 'native' : 'embed'}`}>{g.badge}</span>
       </div>
       <div className="cz-card-body">
@@ -327,6 +341,48 @@ function GameCard({ g }: { g: GameConfig }) {
         </span>
       </div>
     </a>
+  );
+}
+
+/** Card art for Royale Plinko: neon peg triangle, two balls with trails, multiplier buckets (original SVG). */
+function PlinkoArt() {
+  const rows = 7;
+  const pegs: ReactElement[] = [];
+  for (let r = 0; r < rows; r++)
+    for (let j = 0; j < r + 3; j++) {
+      const x = 100 + (j - (r + 2) / 2) * 15;
+      const y = 22 + r * 13;
+      pegs.push(<circle key={`${r}-${j}`} cx={x} cy={y} r="2.5" fill="#fff" filter="url(#pkglow)" />);
+    }
+  const bcol = ['#FF1493', '#FFB13D', '#00FF66', '#3DF2FF', '#7B5CFF', '#3DF2FF', '#00FF66', '#FFB13D', '#FF1493'];
+  return (
+    <svg className="cz-card-plinko" viewBox="0 0 200 140" aria-hidden>
+      <defs>
+        <filter id="pkglow" x="-200%" y="-200%" width="500%" height="500%">
+          <feGaussianBlur stdDeviation="1.6" result="b" />
+          <feMerge>
+            <feMergeNode in="b" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <linearGradient id="pktrail" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#00FF66" stopOpacity="0" />
+          <stop offset="1" stopColor="#00FF66" stopOpacity="0.8" />
+        </linearGradient>
+        <linearGradient id="pktrail2" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#FF1493" stopOpacity="0" />
+          <stop offset="1" stopColor="#FF1493" stopOpacity="0.8" />
+        </linearGradient>
+      </defs>
+      {pegs}
+      <path d="M100 6 Q 98 20 92.5 26 Q 88 33 85 39" stroke="url(#pktrail)" strokeWidth="4" fill="none" strokeLinecap="round" />
+      <circle cx="85" cy="40" r="5.6" fill="#00FF66" filter="url(#pkglow)" />
+      <path d="M115 52 Q 119 60 122.5 66 Q 126 74 130 79" stroke="url(#pktrail2)" strokeWidth="4" fill="none" strokeLinecap="round" />
+      <circle cx="130" cy="80" r="5.6" fill="#FF1493" filter="url(#pkglow)" />
+      {bcol.map((c, i) => (
+        <rect key={i} x={100 + (i - 4) * 15 - 6.5} y="111" width="13" height="11" rx="3" fill={c} filter="url(#pkglow)" />
+      ))}
+    </svg>
   );
 }
 
@@ -364,12 +420,12 @@ function History() {
   const rows = useMemo(() => (filter === 'all' ? all : all.filter((e) => e.gameId === filter)), [all, filter]);
   const issues = w.verify();
   const totals = useMemo(() => {
-    let bet = 0,
-      won = 0,
+    let bet = 0n,
+      won = 0n,
       rounds = 0;
     for (const e of all) {
-      if (e.type === 'bet') (bet += e.amount), rounds++;
-      if (e.type === 'payout') won += e.amount;
+      if (e.type === 'bet') (bet += BigInt(e.amount)), rounds++;
+      if (e.type === 'payout') won += BigInt(e.amount);
     }
     return { bet, won, rounds };
   }, [all]);
@@ -390,15 +446,19 @@ function History() {
       <div className="cz-stats">
         <div>
           <span className="cz-muted cz-small">Rounds</span>
-          <b>{fmt(totals.rounds)}</b>
+          <b>{count(totals.rounds)}</b>
         </div>
         <div>
           <span className="cz-muted cz-small">Wagered</span>
-          <b>{fmt(totals.bet)}</b>
+          <b>
+            <RCAmount value={totals.bet} testId="hist-wagered" />
+          </b>
         </div>
         <div>
           <span className="cz-muted cz-small">Returned</span>
-          <b>{fmt(totals.won)}</b>
+          <b>
+            <RCAmount value={totals.won} testId="hist-returned" />
+          </b>
         </div>
       </div>
       <p className={`cz-small ${issues.length ? 'cz-bad' : 'cz-good'}`} data-testid="ledger-status">
@@ -417,7 +477,9 @@ function History() {
 
 function LedgerRow({ e }: { e: LedgerEntry }) {
   const sign = e.type === 'bet' ? '−' : '+';
-  const label = e.type === 'bet' ? 'Bet' : e.type === 'payout' ? (e.amount > 0 ? 'Win' : 'No win') : e.note === 'starting credits' ? 'Starting credits' : 'Free refill';
+  const amount = BigInt(e.amount);
+  const label =
+    e.type === 'bet' ? 'Bet' : e.type === 'payout' ? (amount > 0n ? 'Win' : 'No win') : e.note === 'starting credits' ? 'Starting coins' : e.note === 'migration grant' ? 'Migration grant' : 'Free refill';
   return (
     <li className={`cz-lrow ${e.type}`} data-type={e.type} data-round={e.roundId}>
       <div>
@@ -427,11 +489,13 @@ function LedgerRow({ e }: { e: LedgerEntry }) {
         </span>
       </div>
       <div className="cz-lamt">
-        <b className={e.type === 'bet' ? 'neg' : e.amount > 0 ? 'pos' : ''}>
+        <b className={e.type === 'bet' ? 'neg' : amount > 0n ? 'pos' : ''}>
           {sign}
-          {fmt(e.amount)}
+          <RCAmount value={amount} align="end" unit />
         </b>
-        <span className="cz-muted cz-small">bal {fmt(e.balanceAfter)}</span>
+        <span className="cz-muted cz-small">
+          bal <RCAmount value={e.balanceAfter} align="end" />
+        </span>
       </div>
     </li>
   );
@@ -509,7 +573,42 @@ function ProfilePanel({ onClose }: { onClose: () => void }) {
           Save
         </button>
       </div>
-      <p className="cz-muted cz-small">Wallet {wallet.walletId.slice(0, 8)} · credits have no monetary value.</p>
+      <p className="cz-muted cz-small">Wallet {wallet.walletId.slice(0, 8)} · Royale Coins have no monetary value.</p>
     </Modal>
+  );
+}
+
+/**
+ * Shown only when the economy config sets migration to 'opt-in' and this device still has a v1 (pre-RC) wallet.
+ * Nothing changes until the player presses Upgrade. Balance is kept exactly; a backup of the old data is kept.
+ */
+function MigrationOffer() {
+  const w = useWallet();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const cfg = economyConfig();
+  if (cfg.migration.mode !== 'opt-in' || w.storageFormat !== 'v1') return msg ? <div className="cz-banner" role="status">{msg}</div> : null;
+  return (
+    <div className="cz-banner" role="status" data-testid="migration-offer">
+      Your wallet uses the older format. Upgrade it to Royale Coins to keep exact balances at any size. Your balance stays the same.{' '}
+      <button
+        type="button"
+        className="cz-btn cz-btn-green"
+        disabled={busy}
+        data-testid="migration-upgrade"
+        onClick={() => {
+          setBusy(true);
+          void wallet
+            .migrate('opt-in')
+            .then(async (r) => {
+              if (r.ok && cfg.migrationGrant.enabled) await wallet.applyMigrationGrant();
+              setMsg(r.ok ? 'Wallet upgraded to Royale Coins.' : "Couldn't upgrade right now. Your wallet is unchanged.");
+            })
+            .finally(() => setBusy(false));
+        }}
+      >
+        Upgrade wallet
+      </button>
+    </div>
   );
 }
