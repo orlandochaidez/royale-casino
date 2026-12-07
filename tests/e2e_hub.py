@@ -314,11 +314,12 @@ async def deskslots(b):
     print('  time', round(time.time() - t0), 's')
     await ctx.close()
 
-async def live(b):
+async def live(b, only=None):
     print('== live https://orlandochaidez.com/arcade/casino/ (production build)')
     for (n, w, h, mob) in [('live_desk', 1280, 800, False), ('live_iphone', 390, 844, True)]:
+        if only and n != only: continue
         ctx, pg, errs = await new_ctx(b, w, h, mob)
-        r = await pg.goto('https://orlandochaidez.com/arcade/casino/')
+        r = await pg.goto('https://orlandochaidez.com/arcade/casino/', wait_until='domcontentloaded', timeout=60000)
         check(r.status == 200, f'{n}: hub 200')
         await pg.wait_for_selector('[data-testid=game-grid]', timeout=20000)
         check(await pg.evaluate('window.__casino.wallet === undefined'), f'{n}: production build exposes no wallet handle')
@@ -346,9 +347,15 @@ async def live(b):
 
 async def main():
     which = sys.argv[1:] or ['desk']
-    if 'live' not in which: start(PORT)
+    if not any(x.startswith('live') for x in which): start(PORT)
     async with async_playwright() as p:
-        b = await p.chromium.launch(args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'])
+        kw = {}
+        px = os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy')
+        if any(x.startswith('live') for x in which) and px:  # sandbox egress goes through an authenticating proxy
+            from urllib.parse import urlparse
+            u = urlparse(px)
+            kw['proxy'] = {'server': f'{u.scheme}://{u.hostname}:{u.port}', 'username': u.username or '', 'password': u.password or ''}
+        b = await p.chromium.launch(args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'], **kw)
         for v in which:
             try:
                 if v == 'desk': await desk(b)
@@ -358,6 +365,8 @@ async def main():
                 elif v == 'a360': await mobile(b, 'a360', 360, 800)
                 elif v == 'a412': await mobile(b, 'a412', 412, 915)
                 elif v == 'live': await live(b)
+                elif v == 'live_desk': await live(b, 'live_desk')
+                elif v == 'live_iphone': await live(b, 'live_iphone')
             except Exception as e:
                 fails.append(f'{v} crashed: {str(e)[:600]}'); print('  CRASH', str(e)[:600])
         await b.close()
