@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EmbeddedGame } from './registry';
 import { slotSaves, slotSaveStats } from '../state/casino';
 import { validateSaveMessage, SAVE_MSG_TYPE } from '../slots/saveBridge';
+import { LoadingMessages } from './LoadingMessages';
 
 type Phase = 'checking' | 'loading' | 'ready' | 'error';
 
@@ -118,7 +119,7 @@ export function EmbeddedFrame({ game, onExit, onFullscreen }: { game: EmbeddedGa
         {(phase === 'checking' || phase === 'loading') && (
           <div className="cz-embed-overlay" data-testid="frame-loading">
             <div className="cz-spinner" aria-hidden />
-            <p>Loading {game.name}…</p>
+            <LoadingMessages name={game.name} />
             <p className="cz-muted cz-small">{game.ownBalanceNote}</p>
           </div>
         )}

@@ -82,7 +82,7 @@ async def run(view):
             await pg.wait_for_selector('[data-testid=game-grid]', timeout=30000)
             n = await pg.locator('[data-testid^=card-]').count()
             ov = await overflow(pg)
-            check('lobby loads with 3 game cards, no sideways overflow', r.status == 200 and n == 3 and ov['page'] and ov['inner'], f'status {r.status}, cards {n}, {ov}')
+            check('lobby loads with 4 game cards, no sideways overflow', r.status == 200 and n == 4 and ov['page'] and ov['inner'], f'status {r.status}, cards {n}, {ov}')
             check('production build exposes no wallet handle', await pg.evaluate('window.__casino && window.__casino.wallet === undefined'))
             await pg.wait_for_timeout(800)
             await pg.screenshot(path=f'{OUT}/{TAG}_{view}_home.png')
