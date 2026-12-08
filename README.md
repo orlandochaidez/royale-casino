@@ -70,8 +70,9 @@ are served from the same origin as the hub, so a same-origin frame with scripts 
 
 Saves without weakening that (`src/slots/saveBridge.ts`, `public/slot-save-shim.js`):
 - `scripts/sync-slots.mjs` copies each slot's built site folder (`arcade/lucky-lights-slots/`, `arcade/sirena-bonita-slots/`)
-  byte for byte into `public/slots/<id>/` and adds one line to the copy's `index.html`: the shim, before the game's
-  module script. It checks every other file is identical and writes `public/slots/manifest.json` (sha256s). The
+  byte for byte into `public/slots/<id>/` and adds two lines to the copy's `index.html`, before the game's module
+  script: the shim and `public/slot-loading.js` (rotating "don't refresh" messages and the load percentage on the
+  slot's own boot screen, stopping when the game removes it). It checks every other file is identical and writes `public/slots/manifest.json` (sha256s). The
   standalone folders and the slot repos are only read. `npm run build` runs it (set `SITE_DIR` to the site clone).
 - In the opaque frame the shim installs an in-memory `localStorage`, seeded once from the frame's `name` (the hub puts
   that game's saved data there when it creates the frame) and then cleared. After each change to the game's own key
