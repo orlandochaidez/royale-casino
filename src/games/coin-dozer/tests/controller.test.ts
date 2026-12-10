@@ -1,0 +1,169 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { loadRapier, type Rapier } from '../physics/rapier';
+import { DozerController } from '../engine/controller';
+import { DozerLedger } from '../economy/settlement';
+import { MemKV, hubWallet, bankFor, uuid, clock } from './helpers';
+
+let R: Rapier;
+beforeAll(async () => {
+  R = await loadRapier();
+});
+const PREFIX = 'royale-casino:coin-dozer:';
+const open = (kv: MemKV, w: ReturnType<typeof hubWallet>, c = clock(), seed = 7, fill = 60) =>
+  DozerController.open({ R, bank: bankFor(w), kv, prefix: PREFIX, seed, uuid, now: c.now, fill });
+const run = (ctl: DozerController, c: ReturnType<typeof clock>, steps: number) => {
+  for (let i = 0; i < steps; i++) {
+    c.tick(1000 / 60);
+    ctl.advance(1 / 60);
+  }
+};
+
+describe('controller: drops, wallet, rate limit', () => {
+  it('debits on drop, puts exactly one player coin in, and credits collections on later drops', async () => {
+    const kv = new MemKV(), w = hubWallet(kv), c = clock();
+    const ctl = await open(kv, w, c);
+    const before = w.balance;
+    const r = await ctl.drop(0, 100_000n);
+    expect(r.ok).toBe(true);
+    expect(w.balance).toBe(before - 100_000n);
+    expect(ctl.game.hasDrop((r as any).dropId)).toBe(true);
+    // drive the machine; drops keep paying the tray
+    let paid = 0n, staked = 100_000n;
+    for (let k = 0; k < 40; k++) {
+      run(ctl, c, 20);
+      const d = await ctl.drop(-2 + (k % 5), 100_000n);
+      if (d.ok) {
+        paid += d.payout;
+        staked += 100_000n;
+      }
+    }
+    expect(w.balance).toBe(before - staked + paid);
+    expect(BigInt(ctl.ledger.s.totals.won)).toBe(paid);
+    expect(w.verify()).toEqual([]);
+    ctl.dispose();
+  });
+  it('rapid drops are rate limited and never double-charge', async () => {
+    const kv = new MemKV(), w = hubWallet(kv), c = clock();
+    const ctl = await open(kv, w, c);
+    const before = w.balance;
+    const rs = await Promise.all(Array.from({ length: 30 }, () => ctl.drop(1, 10_000n)));
+    const ok = rs.filter((r) => r.ok).length;
+    expect(ok).toBeLessThanOrEqual(8);
+    expect(ok).toBeGreaterThan(0);
+    expect(rs.some((r) => !r.ok && r.reason === 'rate')).toBe(true);
+    expect(w.balance).toBe(before - BigInt(ok) * 10_000n + rs.reduce((a, r) => a + (r.ok ? r.payout : 0n), 0n));
+    ctl.dispose();
+  });
+  it('refuses a drop it cannot afford, without touching the machine', async () => {
+    const kv = new MemKV(), w = hubWallet(kv, 20_000n), c = clock();
+    const ctl = await open(kv, w, c);
+    const n = ctl.game.coinCount;
+    expect(await ctl.drop(0, 50_000n)).toMatchObject({ ok: false, reason: 'insufficient' });
+    expect(ctl.game.coinCount).toBe(n);
+    ctl.dispose();
+  });
+});
+
+describe('save / restore', () => {
+  it('restores coins, poses, bonus state and stats after a reload, with no double payment', async () => {
+    const kv = new MemKV(), w = hubWallet(kv), c = clock();
+    const ctl = await open(kv, w, c);
+    for (let k = 0; k < 20; k++) {
+      await ctl.drop(0, 50_000n);
+      run(ctl, c, 15);
+    }
+    ctl.save(true);
+    const snapCoins = ctl.game.coinCount;
+    const balance = w.balance;
+    const tray = ctl.ledger.trayValue();
+    const fp = ctl.game.snapshot().coins.map((x) => x.id).sort().join(',');
+    // reload (no dispose: like a tab that was killed)
+    const ctl2 = await open(kv, hubWallet(kv), c, 99);
+    expect(ctl2.restoreKind).toBe('restored');
+    expect(ctl2.game.coinCount).toBe(snapCoins);
+    expect(ctl2.game.snapshot().coins.map((x) => x.id).sort().join(',')).toBe(fp);
+    expect(ctl2.ledger.trayValue()).toBe(tray);
+    expect(w.balance).toBe(balance);
+    ctl2.dispose();
+  });
+  it('a coin collected after the last snapshot is not in the machine again after a reload (no double collection)', async () => {
+    const kv = new MemKV(), w = hubWallet(kv), c = clock();
+    const ctl = await open(kv, w, c, 7, 130);
+    ctl.save(true);
+    const old = kv.getItem(PREFIX + 'machine')!;
+    let collected = 0;
+    ctl.on((e) => e.k === 'collect' && e.id < 200 && collected++);
+    for (let k = 0; k < 200 && collected === 0; k++) {
+      await ctl.drop(0, 10_000n);
+      run(ctl, c, 30);
+    }
+    expect(collected).toBeGreaterThan(0);
+    const trayIds = ctl.ledger.s.tray.map((t) => t.id);
+    kv.setItem(PREFIX + 'machine', old); // crash: only the old snapshot survived
+    const ctl2 = await open(kv, hubWallet(kv), c);
+    expect(ctl2.recovered.removedCollected).toBeGreaterThan(0);
+    for (const id of trayIds.filter((x) => !x.endsWith(':jp'))) expect(ctl2.game.coins.has(Number(id.split('.')[1]))).toBe(false);
+    ctl2.dispose();
+  });
+  it('a drop interrupted after the stake was taken is replayed (coin put in), never charged twice', async () => {
+    const kv = new MemKV(), w = hubWallet(kv), c = clock();
+    const ctl = await open(kv, w, c);
+    ctl.save(true);
+    const before = w.balance;
+    // crash between "wallet took the stake" and "coin in machine + saved"
+    const i = ctl.ledger.begin(100_000n, 1.5);
+    await w.reserve('royale-coin-dozer', { roundId: i.dropId, stake: 100_000n, meta: DozerLedger.meta(i) });
+    const ctl2 = await open(kv, hubWallet(kv), c);
+    expect(ctl2.recovered.drops).toBe(1);
+    expect(ctl2.game.hasDrop(i.dropId)).toBe(true);
+    expect(ctl2.ledger.intents()).toHaveLength(0);
+    expect(w.balance).toBe(before - 100_000n);
+    const ctl3 = await open(kv, hubWallet(kv), c);
+    expect(ctl3.recovered.drops).toBe(0);
+    expect(w.balance).toBe(before - 100_000n);
+  });
+  it('a drop interrupted before the wallet was asked is completed on reload (wager not discarded)', async () => {
+    const kv = new MemKV(), w = hubWallet(kv), c = clock();
+    const ctl = await open(kv, w, c);
+    ctl.save(true);
+    const before = w.balance;
+    const i = ctl.ledger.begin(50_000n, -1);
+    const w2 = hubWallet(kv);
+    const ctl2 = await open(kv, w2, c);
+    expect(ctl2.game.hasDrop(i.dropId)).toBe(true);
+    expect(w2.balance).toBe(before - 50_000n);
+  });
+  it('an interrupted bonus (Gold Rush coins still queued) survives a reload', async () => {
+    const kv = new MemKV(), w = hubWallet(kv), c = clock();
+    const ctl = await open(kv, w, c);
+    ctl.game.bonus.queue.push(...Array.from({ length: 6 }, () => ({ t: 'gold' as const, d: '100000', why: 'gold-rush' as const })));
+    ctl.save(true);
+    const ctl2 = await open(kv, hubWallet(kv), c);
+    expect(ctl2.game.bonus.queue).toHaveLength(6);
+    let golds = 0;
+    ctl2.on((e) => e.k === 'drop' && e.src === 'bonus' && e.t === 'gold' && golds++);
+    run(ctl2, c, 60);
+    expect(golds).toBe(6);
+  });
+  it('a corrupt snapshot falls back to a fresh layout of the same coins (accounting preserved)', async () => {
+    const kv = new MemKV(), w = hubWallet(kv), c = clock();
+    const ctl = await open(kv, w, c);
+    for (let k = 0; k < 5; k++) await ctl.drop(0, 100_000n);
+    ctl.save(true);
+    const snap = JSON.parse(kv.getItem(PREFIX + 'machine')!);
+    const ids = snap.coins.map((x: any) => x.id).sort();
+    snap.coins[0].s.p = [NaN, 0, 0];
+    kv.setItem(PREFIX + 'machine', JSON.stringify(snap));
+    const ctl2 = await open(kv, hubWallet(kv), c);
+    expect(ctl2.restoreKind).toBe('relayout');
+    const after = ctl2.game.snapshot().coins.map((x) => x.id);
+    // every coin that was not pushed off while settling is kept with its metadata
+    expect(after.every((id) => ids.includes(id))).toBe(true);
+    expect(after.length).toBeGreaterThan(ids.length * 0.8);
+    const garbage = await (async () => {
+      kv.setItem(PREFIX + 'machine', '{not json');
+      return open(kv, hubWallet(kv), c);
+    })();
+    expect(garbage.restoreKind).toBe('new');
+  });
+});

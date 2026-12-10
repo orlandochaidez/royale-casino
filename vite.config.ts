@@ -15,5 +15,5 @@ export default defineConfig({
   },
   server: { fs: { allow: ['..'] } },
   build: { target: 'es2020', chunkSizeWarningLimit: 800 },
-  test: { environment: 'node', include: ['tests/**/*.test.ts'] },
+  test: { environment: 'node', include: ['tests/**/*.test.ts', 'src/games/coin-dozer/tests/**/*.test.ts'] },
 } as any);

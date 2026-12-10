@@ -5,3 +5,4 @@ shots/
 __pycache__/
 public/slots/
 dist-preview/
+dist-dozer-preview/

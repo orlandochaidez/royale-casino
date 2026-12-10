@@ -13,6 +13,8 @@ import { payoutForRoundExact, stakeForRoundExact } from '@roulette/engine/GameEn
 import { HUB_ROULETTE_LIMITS, ROULETTE_MAX_RETURN_MULTIPLE, limitIssue, type BetLimits } from '@roulette/engine/limits';
 import { resolveRound as plinkoResolve, stakeOfRound as plinkoStake, validateRound as plinkoValidate } from './plinko/engine';
 import { MAX_MULTIPLIER_BP } from './plinko/tables';
+// Coin Dozer: pure payout/stake/rule checks only (tiny); three.js + Rapier load when the game opens.
+import { DOZER_BET_CONFIG, dozerPolicy } from './coin-dozer/adapter/policy';
 import type { GamePolicy } from '../wallet/Wallet';
 import type { SlotSavePolicy } from '../slots/saveBridge';
 
@@ -28,7 +30,7 @@ export interface GameBetConfig extends BetLimits {
   rules: Record<string, string | number | boolean | number[] | string[]>;
 }
 
-export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko', GameBetConfig> = {
+export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko' | 'royale-coin-dozer', GameBetConfig> = {
   'royale-roulette': {
     ...HUB_ROULETTE_LIMITS, // presets 10K, 50K, 100K, 500K, 1M, 5M, 10M, 50M, 100M; 10K-100M per spot; 1B per round
     maxReturnMultiple: ROULETTE_MAX_RETURN_MULTIPLE,
@@ -54,6 +56,9 @@ export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko
     maxReturnMultiple: MAX_MULTIPLIER_BP / 10_000,
     rules: { rows: [8, 10, 12, 14, 16], risk: ['low', 'medium', 'high'], defaultRows: 12, defaultRisk: 'medium', maxMultiplier: MAX_MULTIPLIER_BP / 10_000, multiplierUnit: 'basis points', rounding: 'floor' },
   },
+  // One drop = one round: stake = the drop cost (10K-5M); the round pays the collections listed in its data, recomputed
+  // by the wallet from the dozer's payout table (src/games/coin-dozer/economy).
+  'royale-coin-dozer': DOZER_BET_CONFIG,
 };
 
 export type TrustLevel = 'native-verified' | 'embedded-untrusted';
@@ -150,6 +155,25 @@ export const GAMES: GameConfig[] = [
     stakeOf: (meta) => plinkoStake(meta),
     validateRound: (meta) => plinkoValidate(meta),
     load: () => import('./PlinkoNative'),
+  },
+  {
+    id: 'royale-coin-dozer',
+    name: 'Royale Coin Dozer',
+    tagline: 'Christmas 3D coin pusher. Push coins off the edge.',
+    category: 'Arcade',
+    trust: 'native-verified',
+    badge: 'Shared wallet',
+    art: {
+      bg: 'radial-gradient(circle at 50% 120%, rgba(255, 215, 80, 0.45), transparent 55%), radial-gradient(circle at 15% 20%, rgba(32, 255, 122, 0.25), transparent 40%), radial-gradient(circle at 50% 35%, #7d0f17 0%, #2a0610 60%, #0b0410 100%)',
+      glyph: '🪙',
+      thumb: './thumbs/royale-coin-dozer.webp',
+    },
+    maxReturnMultiple: dozerPolicy.maxReturnMultiple,
+    betConfig: BET_CONFIG['royale-coin-dozer'],
+    resolvePending: (meta) => dozerPolicy.resolve(meta),
+    stakeOf: (meta) => dozerPolicy.stakeOf(meta),
+    validateRound: (meta) => dozerPolicy.validate(meta),
+    load: () => import('./coin-dozer/adapter/CoinDozerNative'),
   },
   {
     id: 'dragon-fortune',
