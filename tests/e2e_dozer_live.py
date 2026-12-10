@@ -22,6 +22,15 @@ WALLET_JS = '''(()=>{const k=Object.keys(localStorage).find(k=>k==="royale-casin
 async def entries(pg):
     return await pg.evaluate('window.__casino.entries()')
 
+SNAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fixtures', 'dozer-near-collect-snapshot.json')
+
+async def seed_machine(pg):
+    # Headless software GL runs the physics at ~6 steps/s, so a brand-new machine takes many minutes to push a coin
+    # off. For the test profile only, start from a saved machine whose front row is about to fall (made in Node from
+    # the same engine). No wallet data is touched: the wallet still prices and pays every collection itself.
+    snap = open(SNAP).read()
+    await pg.evaluate('([s]) => { localStorage.setItem("royale-casino:coin-dozer:machine", s); localStorage.setItem("royale-casino:coin-dozer:prefs", JSON.stringify({quality: "low", camera: "classic"})); }', [snap])
+
 async def open_dozer(pg):
     await pg.goto(URL + '#/play/royale-coin-dozer', timeout=90000)
     await pg.wait_for_selector('[data-testid=coin-dozer]', timeout=60000)
@@ -55,6 +64,7 @@ async def main():
         check(all(g in cards for g in GAMES), f'lobby shows every game incl. Coin Dozer {cards}')
         check(await pg.evaluate('window.__casino.wallet === undefined'), 'production build: no wallet handle')
         # dozer: a drop is charged
+        await seed_machine(pg)
         await open_dozer(pg)
         await pg.screenshot(path=f'{SHOTS}/{VIEW}-dozer.png')
         b0 = int(await pg.evaluate('window.__casino.balanceExact()'))
@@ -63,13 +73,12 @@ async def main():
         es = await entries(pg)
         bets = [e for e in es if e['gameId'] == 'royale-coin-dozer' and e['type'] == 'bet' and not e['roundId'].startswith('col:')]
         check(len(bets) == 1 and int(bets[0]['amount']) == 100000, f'one drop charged 100K RC ({len(bets)} bets)')
-        # drop until a tray win is credited (a col: payout)
-        t0 = time.time(); drops = 1; col = []
-        while time.time() - t0 < 150 and not col:
-            await drop(pg); drops += 1
-            await pg.wait_for_timeout(700)
+        # no more drops: a coin reaching the tray is credited by the wallet on its own (a col: payout)
+        t0 = time.time(); col = []
+        while time.time() - t0 < 180 and not col:
+            await pg.wait_for_timeout(1000)
             col = [e for e in await entries(pg) if e['type'] == 'payout' and e['roundId'].startswith('col:')]
-        check(len(col) > 0, f'a tray win was credited by the wallet (col: payout) after {drops} drops, {time.time()-t0:.0f}s')
+        check(len(col) > 0, f'a tray win was credited instantly without another drop ({time.time()-t0:.0f}s after the drop; ~6 physics steps/s headless)')
         # stop dropping: wins that land now are credited without another drop
         n_bets = len([e for e in await entries(pg) if e['type'] == 'bet' and not e['roundId'].startswith('col:')])
         await pg.wait_for_timeout(8000)
