@@ -27,12 +27,18 @@ class H(http.server.SimpleHTTPRequestHandler):
 
 async def run(url, label, w, h, mob):
     async with async_playwright() as p:
-        b = await p.chromium.launch(args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'])
-        ctx = await b.new_context(viewport={'width': w, 'height': h}, device_scale_factor=2 if mob else 1, is_mobile=mob, has_touch=mob)
+        kw = {}
+        px = os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy')
+        if px and '127.0.0.1' not in url:  # sandbox egress goes through an authenticating proxy
+            from urllib.parse import urlparse
+            u = urlparse(px)
+            kw['proxy'] = {'server': f'{u.scheme}://{u.hostname}:{u.port}', 'username': u.username or '', 'password': u.password or ''}
+        b = await p.chromium.launch(args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'], **kw)
+        ctx = await b.new_context(viewport={'width': w, 'height': h}, device_scale_factor=2 if mob else 1, is_mobile=mob, has_touch=mob, ignore_https_errors=True)
         pg = await ctx.new_page(); errs = []
         pg.on('pageerror', lambda e: errs.append(f'pageerror {e}'))
         pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None)
-        await pg.goto(url)
+        await pg.goto(url, timeout=90000)
         await pg.wait_for_selector('.cz-card, [data-testid=native-game], main', timeout=30000)
         await pg.wait_for_timeout(1200)
         await pg.screenshot(path=f'{SHOTS}/{label}-lobby.png')
