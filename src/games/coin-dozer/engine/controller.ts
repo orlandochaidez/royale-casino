@@ -13,6 +13,7 @@
 import type { KV } from '../../../wallet/Wallet';
 import { DROP_COSTS, RATE } from '../economy/config';
 import { DozerLedger } from '../economy/settlement';
+import type { PayItem } from '../economy/payout';
 import type { DozerBank } from '../adapter/bank';
 import { M } from '../physics/machine';
 import { loadRapier, type Rapier } from '../physics/rapier';
@@ -48,6 +49,14 @@ export class DozerController {
   private chain: Promise<unknown> = Promise.resolve();
   private inflight = 0;
   private listeners = new Set<(e: GameEvent) => void>();
+  private payListeners = new Set<(p: { paid: bigint; items: PayItem[] }) => void>();
+  private flushing: Promise<void> | null = null;
+  private flushAgain = false;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
+  /** debounce before paying the tray (ms): coins landing together are paid as one ledger entry */
+  flushDelayMs = 120;
   private R!: Rapier;
   readonly now: () => number;
 
@@ -65,6 +74,7 @@ export class DozerController {
     c.R = o.R ?? (await loadRapier());
     c.load();
     await c.reconcile();
+    await c.flush(); // coins that reached the tray before a reload are paid now (exactly once: the wallet keeps paid ids)
     return c;
   }
 
@@ -101,7 +111,8 @@ export class DozerController {
 
   private wire() {
     this.game.onItems = (items) => {
-      this.ledger.record(items, { step: this.game.stepCount, state: structuredClone(this.game.bonus) });
+      const fresh = this.ledger.record(items, { step: this.game.stepCount, state: structuredClone(this.game.bonus) });
+      if (fresh.length) this.scheduleFlush();
     };
     this.game.on((e) => {
       if (e.k === 'collect' && e.triggered.length) this.dirty = true;
@@ -112,6 +123,53 @@ export class DozerController {
   on(fn: (e: GameEvent) => void) {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+  /** The wallet paid tray coins (instant payout). */
+  onPaid(fn: (p: { paid: bigint; items: PayItem[] }) => void) {
+    this.payListeners.add(fn);
+    return () => this.payListeners.delete(fn);
+  }
+
+  private scheduleFlush(delay = this.flushDelayMs) {
+    if (this.disposed || this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.flush();
+    }, delay);
+  }
+
+  /**
+   * Pay everything in the tray now (instant payout), in batches, one flush at a time. Safe to call any time and
+   * any number of times: the wallet pays each collection id once. A transient wallet failure retries in a few seconds.
+   */
+  flush(): Promise<void> {
+    if (this.flushing) {
+      this.flushAgain = true;
+      return this.flushing;
+    }
+    const run = async () => {
+      do {
+        this.flushAgain = false;
+        for (let guard = 0; guard < 40 && this.ledger.s.tray.length; guard++) {
+          const before = this.ledger.s.tray.length;
+          const r = await this.ledger.flush(this.o.bank);
+          if (!r.ok) {
+            if (r.retryable && !this.disposed && !this.retryTimer)
+              this.retryTimer = setTimeout(() => {
+                this.retryTimer = null;
+                void this.flush();
+              }, 3000);
+            return;
+          }
+          if (r.paid > 0n || r.items.length) for (const f of this.payListeners) f({ paid: r.paid, items: r.items });
+          if (this.ledger.s.tray.length >= before) break;
+        }
+      } while (this.flushAgain && this.ledger.s.tray.length);
+    };
+    this.flushing = run().finally(() => {
+      this.flushing = null;
+    });
+    return this.flushing;
   }
 
   /** Re-run unfinished drops (after a reload or a crash). */
@@ -196,7 +254,12 @@ export class DozerController {
   }
 
   dispose() {
+    this.disposed = true;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.flushTimer = this.retryTimer = null;
     this.save(true);
+    void this.flush(); // leaving with coins still in the tray: pay them now (the ledger and wallet outlive the machine)
     this.game.free();
     this.listeners.clear();
   }

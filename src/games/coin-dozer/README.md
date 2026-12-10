@@ -49,33 +49,45 @@ All of it is in `economy/config.ts`.
 ## Return to player (measured)
 
 Headless physics sim (`tests/rtp.sim.test.ts`): the real Rapier machine, drops at ~3/s with random aim, 100K coins.
+The payout table pays the same whether a win is credited instantly or with the next drop, so instant payout does not
+change these numbers (the sim prices collections directly from `economy/payout.ts`).
+
+Current engine (measured 2026-12-09 for the live release):
 
 | run | drops | RTP overall (from a brand-new machine) | RTP steady state (drops 1001-6000) |
 |---|---|---|---|
-| seed 5 | 6,000 | 91.0% | 94.7% |
-| seed 6 | 6,000 | 89.1% | 93.0% |
-| **both** | 12,000 | **90.0%** | **93.9%** |
+| seed 5 | 6,000 | 93.1% | 99.0% |
+| seed 6 | 6,000 | 93.0% | 96.6% |
+| **both** | 12,000 | **93.0%** | **97.8%** |
 
-A brand-new machine first builds its pile (the first ~1,000 drops return ~70%); an established machine sits at the
-steady-state figure. Variance is high (the 50x jackpot is ~10% of the return). Re-run with
+The first preview measurement (an earlier revision of the physics) read 90.0% overall and 93.9% steady state over the
+same seeds. Variance is high (the 50x jackpot is ~10% of the return), so two 6,000-drop runs move by several points;
+a longer run is the way to pin it down before any retuning. A brand-new machine first builds its pile (the first
+~1,000 drops return ~50-70%). Re-run with
 `DOZER_RTP=1 DOZER_DROPS=6000 DOZER_SEED=7 DOZER_OUT=rtp.json npx vitest run src/games/coin-dozer/tests/rtp.sim.test.ts`
 (~7 minutes per 6,000 drops).
 
 ## Money path (client demo, wallet-verified)
 
-* A drop is one hub-wallet round: `reserve(stake = drop cost, meta)` then `settle(payout)`. Debit on drop.
+* A drop is one hub-wallet round: `reserve(stake = drop cost, meta)` then `settle(0)`. Debit on drop.
 * Collections are detected by the physics engine (a coin leaving past the front edge), mapped to a `PayItem`
-  `{id: <machine>.<coin>, type, denomination, multiplier}` and accepted by the ledger **once per id, ever**
-  (persisted). The renderer never supplies an amount.
-* Accepted items wait in the **tray** and are paid by the next drop's round: its `meta` lists them, and the wallet
-  recomputes the payout from `economy/payout.ts` (`resolveRound`) and refuses anything else (`bad-payout`). Items
-  are rule-checked one by one (known type and denomination, unique id, multiplier only on bronze/silver/gold).
+  `{id: <machine>.<coin>, type, denomination, multiplier}` and accepted by the dozer ledger **once per id** (persisted).
+  The renderer never supplies an amount.
+* **Instant tray payout.** Accepted items go to the tray (a persisted outbox) and are paid within ~120 ms, in a short
+  debounced batch, through the wallet's credit-only collection settlement:
+  1. `wallet.recordCollections(gameId, items)` stores each record under its id after checking it against the dozer's
+     rules (known type and denomination, multiplier only on bronze/silver/gold, `:jp` ids for jackpots). No money moves.
+  2. `wallet.settleCollection(gameId, ids)` pays those ids. The wallet prices every record itself from the payout table
+     (`economy/payout.ts`, exact BigInt, capped at the 50x jackpot on a 5M coin); there is no amount parameter. Paid ids
+     are kept (last 5,000, persisted), so a repeat, a replay after a reload or a second tab pays nothing more; an id
+     never recorded (or another game's) refuses the whole call.
+  The payment is written as a zero-stake round (bet 0 + payout, round id `col:<uuid>`) in the same hash-chained
+  ledger, so older builds and the integrity check read it unchanged. History shows it as "Tray win".
+* Exactly once across crashes: the tray is cleared only after the wallet confirmed; on load the controller flushes
+  whatever is still in the tray, and the wallet answers "already paid" for ids it paid before the crash.
 * A drop is written down (intent) before the wallet is asked. After a crash the controller re-runs it: the wallet
   answers `duplicate-round` if it already took the stake (then the round is only settled and the coin is put in if
-  missing) or takes it now. A refused drop returns its items to the tray. Interrupted rounds are also settled by the
-  hub's own recovery from the stored round data. Nothing is lost or paid twice.
-* Trade-off: wins that fall after your last drop stay in the tray (saved) until your next drop. The hub wallet has
-  no credit-without-stake call; adding one would let the tray pay instantly (see "Decisions").
+  missing) or takes it now. Rounds written by older builds that still list tray items are settled as before.
 
 ### Server-authoritative design (later)
 

@@ -3,16 +3,18 @@
  *
  *  - Every collection has a unique id (`<machine>.<coin>`, jackpots `<machine>.<coin>:jp`). record() accepts an id
  *    once, ever (persisted), so a refresh, a replayed snapshot or a double event can never pay twice.
- *  - Accepted collections wait in the TRAY. Each drop is one wallet round: the stake is the drop cost and the round
- *    data carries the tray items it pays. The wallet recomputes the payout from that data (economy/payout.ts) and
- *    pays exactly that, once per round id. So a drop debits its cost and credits what fell before it, atomically.
+ *  - Accepted collections go to the TRAY (an outbox, persisted) and are paid at once: flush() hands them to the
+ *    wallet, which records each one by id (rule-checked) and pays it by id, pricing it itself from the payout table
+ *    (economy/payout.ts). The wallet keeps the paid ids, so a replay after a reload, a second tab collecting the same
+ *    coin, or a repeated call pays nothing more. The tray only holds coins the wallet has not confirmed yet.
+ *  - Each drop is one wallet round: stake = drop cost, payout 0 (rounds written by older builds may still list tray
+ *    items; the wallet recomputes and pays those as before).
  *  - A drop is written down (intent) BEFORE the wallet is asked. After a crash, commit() is simply run again:
  *    the wallet answers 'duplicate-round' if it already took the stake (then we only make sure it is settled and the
  *    coin is in the machine), or takes it now. A drop the wallet refused returns its items to the tray. Nothing is
  *    lost or paid twice.
  */
 import type { KV } from '../../../wallet/Wallet';
-import { MAX_ITEMS_PER_ROUND, MAX_RETURN_MULTIPLE } from './config';
 import { itemValue, resolveRound, validItem, type DozerRoundMeta, type PayItem } from './payout';
 import type { DozerBank } from '../adapter/bank';
 
@@ -112,21 +114,36 @@ export class DozerLedger {
     return this.s.tray.reduce((a, it) => a + itemValue(it), 0n);
   }
 
-  /** Write a drop down before touching the wallet; it takes tray items up to the per-round limits. */
-  begin(cost: bigint, x: number): DropIntent {
-    const cap = cost * BigInt(MAX_RETURN_MULTIPLE);
-    const take: PayItem[] = [];
-    let total = 0n;
-    const rest: PayItem[] = [];
-    for (const it of this.s.tray) {
-      const v = itemValue(it);
-      if (take.length < MAX_ITEMS_PER_ROUND && total + v <= cap) {
-        take.push(it);
-        total += v;
-      } else rest.push(it);
+  /**
+   * Pay the tray now: the wallet records and pays up to `max` items by id (instant payout). Items it confirmed (paid
+   * now or already paid before) leave the tray; on a transient failure they stay for the next flush; items the wallet
+   * refuses for good (malformed, which validItem already filters out) are dropped so the tray cannot jam.
+   */
+  async flush(bank: DozerBank, max = 50): Promise<{ ok: true; paid: bigint; items: PayItem[] } | { ok: false; reason: string; retryable: boolean }> {
+    const batch = this.s.tray.slice(0, max);
+    if (!batch.length) return { ok: true, paid: 0n, items: [] };
+    const r = await bank.collect(batch);
+    if (!r.ok) {
+      if (!r.retryable) {
+        const bad = new Set(batch.map((i) => i.id));
+        this.s.tray = this.s.tray.filter((i) => !bad.has(i.id));
+        this.persist();
+      }
+      return r;
     }
-    this.s.tray = rest;
-    const intent: DropIntent = { dropId: `cd-${this.uuid()}`, cost: cost.toString(), x, items: take, at: this.now(), state: 'new' };
+    const done = new Set([...r.settled, ...r.already]);
+    const paidItems = batch.filter((i) => r.settled.includes(i.id));
+    this.s.tray = this.s.tray.filter((i) => !done.has(i.id));
+    const t = this.s.totals;
+    t.won = (BigInt(t.won) + r.paid).toString();
+    for (const it of paidItems) if (itemValue(it) > BigInt(t.biggest)) t.biggest = itemValue(it).toString();
+    this.persist();
+    return { ok: true, paid: r.paid, items: paidItems };
+  }
+
+  /** Write a drop down before touching the wallet. The tray is paid separately (flush), never by a drop. */
+  begin(cost: bigint, x: number): DropIntent {
+    const intent: DropIntent = { dropId: `cd-${this.uuid()}`, cost: cost.toString(), x, items: [], at: this.now(), state: 'new' };
     this.s.intents.push(intent);
     this.persist();
     return intent;

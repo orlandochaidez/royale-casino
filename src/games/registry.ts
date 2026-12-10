@@ -15,7 +15,7 @@ import { resolveRound as plinkoResolve, stakeOfRound as plinkoStake, validateRou
 import { MAX_MULTIPLIER_BP } from './plinko/tables';
 // Coin Dozer: pure payout/stake/rule checks only (tiny); three.js + Rapier load when the game opens.
 import { DOZER_BET_CONFIG, dozerPolicy } from './coin-dozer/adapter/policy';
-import type { GamePolicy } from '../wallet/Wallet';
+import type { CollectionPolicy, GamePolicy } from '../wallet/Wallet';
 import type { SlotSavePolicy } from '../slots/saveBridge';
 
 /**
@@ -56,8 +56,8 @@ export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko
     maxReturnMultiple: MAX_MULTIPLIER_BP / 10_000,
     rules: { rows: [8, 10, 12, 14, 16], risk: ['low', 'medium', 'high'], defaultRows: 12, defaultRisk: 'medium', maxMultiplier: MAX_MULTIPLIER_BP / 10_000, multiplierUnit: 'basis points', rounding: 'floor' },
   },
-  // One drop = one round: stake = the drop cost (10K-5M); the round pays the collections listed in its data, recomputed
-  // by the wallet from the dozer's payout table (src/games/coin-dozer/economy).
+  // One drop = one round: stake = the drop cost (10K-5M). Coins reaching the tray are paid at once through the wallet's
+  // credit-only collection settlement, priced by the wallet from the dozer's payout table (src/games/coin-dozer/economy).
   'royale-coin-dozer': DOZER_BET_CONFIG,
 };
 
@@ -93,6 +93,8 @@ export interface NativeGame extends BaseGame {
   betConfig: GameBetConfig;
   /** Round data obeys this game's own bet rules (checked by the wallet at reserve). */
   validateRound?: (meta: unknown) => boolean;
+  /** Credit-only collections priced by the wallet (Coin Dozer's instant tray payout). Other games have none. */
+  collection?: CollectionPolicy;
   load: () => Promise<{ default: ComponentType<NativeModuleProps> }>;
   /** The game's own standalone page, for reference. */
   standaloneUrl?: string;
@@ -173,6 +175,7 @@ export const GAMES: GameConfig[] = [
     resolvePending: (meta) => dozerPolicy.resolve(meta),
     stakeOf: (meta) => dozerPolicy.stakeOf(meta),
     validateRound: (meta) => dozerPolicy.validate(meta),
+    collection: dozerPolicy.collection,
     load: () => import('./coin-dozer/adapter/CoinDozerNative'),
   },
   {
@@ -238,6 +241,7 @@ export function walletPolicies(): Record<string, GamePolicy> {
         stakeOf: g.stakeOf,
         limits: { minStake: g.betConfig.minBet, maxStake: g.betConfig.maxRoundStake },
         validate: g.validateRound,
+        ...(g.collection ? { collection: g.collection } : {}),
       };
   return out;
 }

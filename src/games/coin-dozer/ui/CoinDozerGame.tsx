@@ -432,7 +432,7 @@ export default function CoinDozerGame({ host }: { host: DozerHost }) {
       </header>
 
       <div className="dz-chips">
-        <div className={`dz-chip ${hud.tray > 0n ? 'on' : ''}`} data-testid="dozer-tray" title="Coins that fell into the payout tray. Paid with your next drop.">
+        <div className={`dz-chip ${hud.tray > 0n ? 'on' : ''}`} data-testid="dozer-tray" title="Coins that fall into the payout tray are paid to your balance right away.">
           <small>Tray</small>
           <b>{rc(hud.tray)}</b>
         </div>
@@ -575,7 +575,7 @@ export default function CoinDozerGame({ host }: { host: DozerHost }) {
               ✕
             </button>
           </div>
-          <p>Each drop costs {rc(cost)} RC and puts one coin in. Coins that fall off the front edge pay by type times the value they were dropped at; coins that fall off the sides are lost. Wins collect in the tray and are paid with your next drop.</p>
+          <p>Each drop costs {rc(cost)} RC and puts one coin in. Coins that fall off the front edge pay by type times the value they were dropped at; coins that fall off the sides are lost. Coins that reach the tray are paid to your balance right away.</p>
           <table>
             <tbody>
               {(['bronze', 'silver', 'gold', 'pink', 'green'] as CoinType[]).map((t) => (

@@ -60,6 +60,13 @@ export function itemBp(it: Pick<PayItem, 'id' | 't' | 'm'>): number {
 }
 
 const DENOMS = new Set(DROP_COSTS.map(String));
+/** Highest basis points any single item can pay (the jackpot; a multiplied gold is far below). */
+export const MAX_ITEM_BP = Math.max(
+  BONUS.jackpotBp,
+  ...Object.values(PAYOUT_BP).map((bp) => bp * BONUS.candyCane.mult),
+  ...MYSTERY_BP,
+  ...PRESENT_OUTCOMES.map((o) => (o.kind === 'cash' ? o.bp : 0)),
+);
 const TYPES = new Set<string>([...COIN_TYPES, 'jackpot']);
 
 export function validItem(it: unknown): it is PayItem {

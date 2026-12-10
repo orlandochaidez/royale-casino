@@ -95,6 +95,13 @@
   .dz-small { height: 48px; }
   .dz-chips { flex-direction: row; }
 }
+/* phone portrait: the chips sit in one row under the header, above the cabinet sign (a column covered its left side) */
+@media (max-width: 600px) and (orientation: portrait) {
+  .dz-chips { flex-direction: row; flex-wrap: wrap; align-items: flex-start; max-width: calc(100% - 20px); gap: 5px; }
+  .dz-chip { min-width: 0; padding: 3px 8px; }
+  .dz-chip small { font-size: 8px; }
+  .dz-chip b { font-size: 13px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .dz-banner, .dz-win { animation-duration: .01s; }
 }

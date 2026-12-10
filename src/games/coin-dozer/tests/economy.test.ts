@@ -123,23 +123,35 @@ describe('ledger idempotency (with the real hub wallet)', () => {
     expect(l2.record([it1('m.1', 'gold')])).toHaveLength(0);
     expect(l2.trayValue()).toBe(250_000n);
   });
-  it('a drop debits its cost and credits the tray exactly once, even when committed again', async () => {
+  it('a drop debits its cost exactly once, even when committed again; the tray is paid instantly, once', async () => {
     const kv = new MemKV();
     const w = hubWallet(kv);
     const bank = bankFor(w);
     const l = new DozerLedger(kv, 'k', uuid);
     l.record([it1('m.1', 'gold'), it1('m.2', 'bronze')]);
     const start = w.balance;
-    const i = l.begin(100_000n, 0);
+    // instant payout: no drop needed
+    expect(await l.flush(bank)).toMatchObject({ ok: true, paid: 292_000n });
     expect(l.trayValue()).toBe(0n);
+    expect(w.balance).toBe(start + 292_000n);
+    expect(await l.flush(bank)).toMatchObject({ ok: true, paid: 0n });
+    // a drop is a plain stake now (it carries no tray items)
+    const i = l.begin(100_000n, 0);
+    expect(i.items).toEqual([]);
     const a = await l.commit(bank, i);
-    expect(a).toMatchObject({ ok: true, payout: 292_000n, replayed: false });
-    expect(w.balance).toBe(start - 100_000n + 292_000n);
+    expect(a).toMatchObject({ ok: true, payout: 0n, replayed: false });
+    expect(w.balance).toBe(start + 292_000n - 100_000n);
     const b = await l.commit(bank, i); // replay after a "crash"
     expect(b).toMatchObject({ ok: true, replayed: true });
-    expect(w.balance).toBe(start - 100_000n + 292_000n);
+    expect(w.balance).toBe(start + 292_000n - 100_000n);
     expect(BigInt(l.s.totals.won)).toBe(292_000n);
     expect(l.s.totals.drops).toBe(1);
+    // a fresh ledger over a stale copy of the tray (crash before the clear was saved) is told "already paid"
+    const l2 = new DozerLedger(new MemKV(), 'k', uuid);
+    l2.record([it1('m.1', 'gold'), it1('m.2', 'bronze')]);
+    expect(await l2.flush(bank)).toMatchObject({ ok: true, paid: 0n });
+    expect(l2.s.tray).toHaveLength(0);
+    expect(w.balance).toBe(start + 292_000n - 100_000n);
   });
   it('the wallet refuses a payout that does not match the round data', async () => {
     const w = hubWallet(new MemKV());
@@ -161,12 +173,13 @@ describe('ledger idempotency (with the real hub wallet)', () => {
     expect(l.trayValue()).toBe(100_000n);
     expect(l.intents()).toHaveLength(0);
   });
-  it('an interrupted round is settled by the hub recovery with the same exact payout', async () => {
+  it('an interrupted round from an older build (tray items in the round) is settled by the hub recovery with the same exact payout', async () => {
     const kv = new MemKV();
     const w = hubWallet(kv, 5_000_000_000n, 'dead-tab');
     const l = new DozerLedger(kv, 'k', uuid);
-    l.record([it1('m.1', 'gold')]);
     const i = l.begin(100_000n, 0);
+    i.items = [it1('m.1', 'gold')]; // what an older build wrote: the drop paid the tray
+    l.persist();
     // reserve only (tab dies before settle)
     await w.reserve('royale-coin-dozer', { roundId: i.dropId, stake: 100_000n, meta: DozerLedger.meta(i) });
     const w2 = hubWallet(kv, 5_000_000_000n, 'new-tab');
