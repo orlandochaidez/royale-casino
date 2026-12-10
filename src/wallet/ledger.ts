@@ -70,6 +70,26 @@ export interface WalletState {
   migration?: MigrationInfo;
   /** One-time grants already applied (ids), so each can never be applied twice, even after compaction. */
   grants?: string[];
+  /**
+   * Credit-only collections (Coin Dozer tray): what a game recorded, waiting to be paid, and the ids already paid.
+   * Optional and ignored by older builds (they keep unknown fields when they write). Payments themselves are ordinary
+   * ledger entries: a zero-stake bet plus its payout under round id `col:<uuid>`, so the hash chain, the integrity
+   * check and compaction are unchanged and an older build still verifies the ledger.
+   */
+  collections?: CollectionState;
+}
+
+export interface RecordedCollection {
+  /** game id */
+  g: string;
+  /** the game's own collection record (Coin Dozer: {id, t, d, m}); the wallet prices it with the game's table */
+  item: unknown;
+  at: number;
+}
+export interface CollectionState {
+  pending: Record<string, RecordedCollection>;
+  /** ids already paid (bounded, newest last) */
+  settled: string[];
 }
 
 /** The original (v1) stored shape: numbers instead of strings. */
@@ -80,6 +100,8 @@ export interface WalletStateV1 {
   checkpoint: { seq: number; balance: number; hash: string; settled: string[] };
   entries: (Omit<LedgerEntry, 'amount' | 'balanceAfter'> & { amount: number; balanceAfter: number })[];
   pending: Record<string, Omit<PendingRound, 'stake'> & { stake: number }>;
+  /** carried through unchanged (no amounts inside) */
+  collections?: CollectionState;
 }
 
 /** 64-bit FNV-1a (two 32-bit halves). Detects accidental corruption and casual edits; not a security boundary. */
@@ -177,6 +199,7 @@ export function upcastV1(s: WalletStateV1): WalletState {
     checkpoint: { seq: s.checkpoint.seq, balance: String(s.checkpoint.balance), hash: s.checkpoint.hash, settled: [...(s.checkpoint.settled ?? [])] },
     entries: s.entries.map((e) => ({ ...e, amount: String(e.amount), balanceAfter: String(e.balanceAfter) })),
     pending: Object.fromEntries(Object.entries(s.pending).map(([k, p]) => [k, { ...p, stake: String(p.stake) }])),
+    ...(s.collections ? { collections: s.collections } : {}),
   };
 }
 
@@ -201,6 +224,7 @@ export function downcastToV1(s: WalletState): WalletStateV1 {
     checkpoint: { seq: s.checkpoint.seq, balance: n(s.checkpoint.balance, 'checkpoint'), hash: s.checkpoint.hash, settled: [...s.checkpoint.settled] },
     entries: s.entries.map((e) => ({ ...e, amount: n(e.amount, `entry ${e.seq}`), balanceAfter: n(e.balanceAfter, `entry ${e.seq}`) })),
     pending: Object.fromEntries(Object.entries(s.pending).map(([k, p]) => [k, { ...p, stake: n(p.stake, `pending ${k}`) }])),
+    ...(s.collections ? { collections: s.collections } : {}),
   };
 }
 

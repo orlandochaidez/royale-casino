@@ -3,6 +3,7 @@ import { GAMES, COMING_SOON, getGame, type GameConfig, type NativeGame, type Nat
 import { EmbeddedFrame } from './games/EmbeddedFrame';
 import { wallet, useWallet, useSettings, setSettings, useProfile, setProfile, AVATARS, store } from './state/casino';
 import type { LedgerEntry } from './wallet/ledger';
+import { COLLECTION_ROUND_PREFIX } from './wallet/Wallet';
 import { RCAmount } from '@roulette/components/RCAmount';
 import { formatRCCompact } from '@roulette/engine/rc';
 import { economyConfig } from './economy/config';
@@ -416,7 +417,8 @@ function gameName(id: string) {
 function History() {
   const w = useWallet();
   const [filter, setFilter] = useState('all');
-  const all = w.entries();
+  // a tray payout is a zero-stake round (bet 0 + payout): show only its payout line
+  const all = w.entries().filter((e) => !(e.type === 'bet' && e.amount === '0' && e.roundId.startsWith(COLLECTION_ROUND_PREFIX)));
   const rows = useMemo(() => (filter === 'all' ? all : all.filter((e) => e.gameId === filter)), [all, filter]);
   const issues = w.verify();
   const totals = useMemo(() => {
@@ -479,7 +481,7 @@ function LedgerRow({ e }: { e: LedgerEntry }) {
   const sign = e.type === 'bet' ? '−' : '+';
   const amount = BigInt(e.amount);
   const label =
-    e.type === 'bet' ? 'Bet' : e.type === 'payout' ? (amount > 0n ? 'Win' : 'No win') : e.note === 'starting credits' ? 'Starting coins' : e.note === 'migration grant' ? 'Migration grant' : 'Free refill';
+    e.type === 'bet' ? 'Bet' : e.type === 'payout' ? (e.roundId.startsWith(COLLECTION_ROUND_PREFIX) ? 'Tray win' : amount > 0n ? 'Win' : 'No win') : e.note === 'starting credits' ? 'Starting coins' : e.note === 'migration grant' ? 'Migration grant' : 'Free refill';
   return (
     <li className={`cz-lrow ${e.type}`} data-type={e.type} data-round={e.roundId}>
       <div>

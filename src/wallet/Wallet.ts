@@ -33,6 +33,7 @@ import {
   type PendingRound,
   type WalletState,
   type WalletStateV1,
+  type CollectionState,
 } from './ledger';
 import { tryRC, toRC, RC_MAX, type RCInput } from '@roulette/engine/rc';
 
@@ -67,6 +68,23 @@ export interface GamePolicy {
   limits?: { minStake?: RCInput; maxStake?: RCInput };
   /** Game-specific check of the round data against the game's own rules (roulette: per-spot bet limits). */
   validate?: (meta: unknown) => boolean;
+  /** Credit-only collections (Coin Dozer tray). Absent for every other game: they cannot record or settle any. */
+  collection?: CollectionPolicy;
+}
+
+/**
+ * How a game's collections are priced. The wallet never takes an amount from the game: it stores the game's record
+ * of what was collected (recordCollections) and later pays it by id (settleCollection), computing the value itself.
+ */
+export interface CollectionPolicy {
+  /** The record obeys the game's rules (known type and denomination, allowed multiplier, id shape). */
+  validItem: (item: unknown) => boolean;
+  /** Exact RC the record pays, from the game's own payout table. */
+  value: (item: unknown) => RCInput;
+  /** Highest value any single record may pay. */
+  maxItemValue: RCInput;
+  /** Recorded-but-unpaid records allowed at once (default 1000). */
+  maxPending?: number;
 }
 
 /** 'rollback': convert this device's v2 wallet back to v1 on load (before redeploying an older build). */
@@ -112,6 +130,19 @@ export type ReserveResult =
 export type SettleResult =
   | { ok: true; already: boolean; balance: bigint }
   | { ok: false; reason: 'untrusted-game' | 'unknown-round' | 'wrong-game' | 'bad-payout' | 'integrity' | 'needs-migration' | TransientReason };
+export type RecordCollectionsResult =
+  | { ok: true; accepted: string[]; known: string[] }
+  | { ok: false; reason: 'untrusted-game' | 'no-collections' | 'bad-item' | 'wrong-game' | 'limit' | 'integrity' | 'needs-migration' | TransientReason };
+export type SettleCollectionResult =
+  | { ok: true; paid: bigint; settled: string[]; already: string[]; balance: bigint }
+  | { ok: false; reason: 'untrusted-game' | 'no-collections' | 'unknown-collection' | 'wrong-game' | 'bad-item' | 'limit' | 'integrity' | 'needs-migration' | TransientReason };
+/** Collection-settle failures that can never succeed by retrying. */
+export const PERMANENT_COLLECTION_FAILURES = ['untrusted-game', 'no-collections', 'unknown-collection', 'wrong-game', 'bad-item'] as const;
+/** Paid collection ids kept (newest). Collection ids never repeat (coin ids only grow), so this bounds storage only. */
+export const COLLECTIONS_SETTLED_KEEP = 5000;
+/** Most ids one record or settle call may carry. */
+export const COLLECTIONS_PER_CALL = 200;
+export const COLLECTION_ROUND_PREFIX = 'col:';
 export type MigrateResult =
   | { ok: true; already: boolean; balance: bigint; backupKey?: string }
   | { ok: false; reason: 'integrity' | 'verify-failed' | 'opted-out' | TransientReason };
@@ -326,6 +357,134 @@ export class Wallet {
       this.append(s, 'refill', `refill-${this.o.uuid()}`, 'casino', BigInt(s.startingBalance) - bal, 'free refill');
       return true;
     }).then((r) => r === true);
+  }
+
+  // ---------- credit-only collections (Coin Dozer tray) ----------
+  /** Recorded-but-unpaid collection ids of a game. */
+  pendingCollections(gameId?: string): string[] {
+    const c = this.s.collections;
+    if (!c || typeof c.pending !== 'object' || !c.pending) return [];
+    return Object.entries(c.pending)
+      .filter(([, r]) => !gameId || r?.g === gameId)
+      .map(([id]) => id);
+  }
+  isCollectionSettled(id: string) {
+    return !!this.s.collections?.settled?.includes(id);
+  }
+
+  /**
+   * Record what a game collected (no money moves). Each record is checked by the game's own rules and stored under
+   * its id, once: an id already recorded or already paid is reported as `known` and left as it was. A batch with any
+   * malformed record is refused whole. Only games with a collection policy may record.
+   */
+  recordCollections(gameId: string, items: unknown[]): Promise<RecordCollectionsResult> {
+    return this.guarded<RecordCollectionsResult>((s) => {
+      if (!this.isTrusted(gameId)) return { ok: false, reason: 'untrusted-game' };
+      const pol = this.o.policies[gameId].collection;
+      if (!pol) return { ok: false, reason: 'no-collections' };
+      if (!Array.isArray(items) || items.length > COLLECTIONS_PER_CALL) return { ok: false, reason: 'limit' };
+      for (const it of items) if (!this.collectionOk(pol, it)) return { ok: false, reason: 'bad-item' };
+      const c = this.cols(s);
+      const settled = new Set(c.settled);
+      const accepted: string[] = [];
+      const known: string[] = [];
+      for (const it of items) {
+        const id = (it as { id: string }).id;
+        const had = c.pending[id];
+        if (had && had.g !== gameId) return { ok: false, reason: 'wrong-game' };
+        if (had || settled.has(id) || accepted.includes(id)) {
+          if (!known.includes(id)) known.push(id);
+          continue;
+        }
+        accepted.push(id);
+      }
+      if (Object.keys(c.pending).length + accepted.length > (pol.maxPending ?? 1000)) return { ok: false, reason: 'limit' };
+      if (!accepted.length) return { ok: true, accepted, known };
+      const now = this.o.now();
+      for (const it of items) {
+        const id = (it as { id: string }).id;
+        if (accepted.includes(id) && !c.pending[id]) c.pending[id] = { g: gameId, item: structuredCloneSafe(it), at: now };
+      }
+      s.collections = c;
+      return { ok: true, accepted, known };
+    });
+  }
+
+  /**
+   * Pay recorded collections by id, exactly once each. The wallet prices every record itself (the game's payout
+   * table, exact BigInt); there is no amount parameter. Ids already paid are returned as `already` and pay nothing.
+   * An id that was never recorded (or belongs to another game) refuses the whole call: nothing is paid.
+   * The payment is one zero-stake round in the ledger (bet 0 + payout) under `col:<uuid>`, written with the ids'
+   * move to the paid list in the same locked write, so a reload, a second tab or a repeated call cannot pay twice.
+   */
+  settleCollection(gameId: string, ids: string[]): Promise<SettleCollectionResult> {
+    return this.guarded<SettleCollectionResult>((s) => {
+      if (!this.isTrusted(gameId)) return { ok: false, reason: 'untrusted-game' };
+      const pol = this.o.policies[gameId].collection;
+      if (!pol) return { ok: false, reason: 'no-collections' };
+      if (!Array.isArray(ids) || ids.length > COLLECTIONS_PER_CALL) return { ok: false, reason: 'limit' };
+      const uniq = [...new Set(ids)];
+      if (uniq.some((id) => typeof id !== 'string')) return { ok: false, reason: 'unknown-collection' };
+      const c = this.cols(s);
+      const paidSet = new Set(c.settled);
+      const already: string[] = [];
+      const pay: string[] = [];
+      let total = 0n;
+      for (const id of uniq) {
+        if (paidSet.has(id)) {
+          already.push(id);
+          continue;
+        }
+        const r = c.pending[id];
+        if (!r) return { ok: false, reason: 'unknown-collection' };
+        if (r.g !== gameId) return { ok: false, reason: 'wrong-game' };
+        if (!this.collectionOk(pol, r.item) || (r.item as { id: string }).id !== id) return { ok: false, reason: 'bad-item' };
+        const v = this.collectionValue(pol, r.item);
+        if (v === null) return { ok: false, reason: 'bad-item' };
+        total += v;
+        pay.push(id);
+      }
+      if (!pay.length) return { ok: true, paid: 0n, settled: [], already, balance: balanceOf(s) };
+      if (total > 0n) {
+        const roundId = `${COLLECTION_ROUND_PREFIX}${this.o.uuid()}`;
+        const note = `collection: ${pay.length}`;
+        this.append(s, 'bet', roundId, gameId, 0n, note);
+        this.append(s, 'payout', roundId, gameId, total, note);
+      }
+      for (const id of pay) delete c.pending[id];
+      c.settled = [...c.settled, ...pay].slice(-COLLECTIONS_SETTLED_KEEP);
+      s.collections = c;
+      return { ok: true, paid: total, settled: pay, already, balance: balanceOf(s) };
+    });
+  }
+
+  private collectionOk(pol: CollectionPolicy, it: unknown): boolean {
+    try {
+      if (!it || typeof it !== 'object') return false;
+      const id = (it as { id?: unknown }).id;
+      if (typeof id !== 'string' || id.length < 1 || id.length > 96 || id.startsWith(COLLECTION_ROUND_PREFIX)) return false;
+      return pol.validItem(it) === true && this.collectionValue(pol, it) !== null;
+    } catch {
+      return false;
+    }
+  }
+  private collectionValue(pol: CollectionPolicy, it: unknown): bigint | null {
+    try {
+      const v = toRC(pol.value(it));
+      const max = toRC(pol.maxItemValue);
+      return v < 0n || v > max ? null : v;
+    } catch {
+      return null;
+    }
+  }
+  /** The collection tables of a state, normalised (a malformed table is dropped, never the wallet). */
+  private cols(s: WalletState): CollectionState {
+    const c = s.collections as CollectionState | undefined;
+    const pending: CollectionState['pending'] = {};
+    if (c && c.pending && typeof c.pending === 'object')
+      for (const [id, r] of Object.entries(c.pending)) if (r && typeof r === 'object' && typeof r.g === 'string') pending[id] = r;
+    const settled = c && Array.isArray(c.settled) ? c.settled.filter((x) => typeof x === 'string') : [];
+    return { pending, settled };
   }
 
   // ---------- schema migration (v1 numbers -> v2 exact strings) ----------
@@ -787,4 +946,8 @@ export class Wallet {
   private emit() {
     this.emitSafe();
   }
+}
+
+function structuredCloneSafe<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
 }

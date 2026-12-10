@@ -20,6 +20,7 @@ const hook: any = {
   migrationDone: () => migrationDone,
   entries: () => wallet.entries().map((e) => ({ ...e, amount: rcForHook(e.amount), balanceAfter: rcForHook(e.balanceAfter) })),
   pending: () => wallet.pendingRounds().map((p) => ({ ...p, stake: rcForHook(p.stake) })),
+  pendingCollections: () => wallet.pendingCollections(),
   verify: () => wallet.verify(),
   ignoredMessages: () => ignoredMessageCount(),
   recovered: () => recovered,
