@@ -34,7 +34,7 @@ export interface GameBetConfig extends BetLimits {
 
 export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko' | 'royale-coin-dozer' | 'royale-scratchers', GameBetConfig> = {
   'royale-roulette': {
-    ...HUB_ROULETTE_LIMITS, // presets 10K, 50K, 100K, 500K, 1M, 5M, 10M, 50M, 100M; 10K-100M per spot; 1B per round
+    ...HUB_ROULETTE_LIMITS, // presets 5, 10, 25, 100, 500, 1K, 10K, 50K, 100K, 500K, 1M, 5M, 10M, 50M, 100M; 5-100M per spot; 1B per round
     maxReturnMultiple: ROULETTE_MAX_RETURN_MULTIPLE,
     rules: { wheel: 'european-single-zero', laPartage: false },
   },
@@ -226,28 +226,6 @@ export const GAMES: GameConfig[] = [
     allow: 'autoplay; fullscreen; gamepad',
     timeoutMs: 20000,
     ownBalanceNote: 'Dragon Fortune has its own play-money balance, separate from casino credits. Its progress in the lobby saves on this device.',
-  },
-  {
-    id: 'sirena-bonita',
-    name: 'Sirena Bonita',
-    tagline: 'Fiesta Cash: mermaid mariachi slot.',
-    category: 'Slots',
-    trust: 'embedded-untrusted',
-    badge: 'Own balance',
-    art: {
-      bg: 'radial-gradient(circle at 70% 30%, #12a3a8 0%, #075763 50%, #02141c 100%)',
-      glyph: '🧜‍♀️',
-      image: '/arcade/sirena-bonita-slots/assets/bg.webp',
-      logo: '/arcade/sirena-bonita-slots/assets/logo.webp',
-      thumb: './thumbs/sirena-bonita.webp',
-    },
-    url: './slots/sirena-bonita/',
-    standaloneUrl: '/arcade/sirena-bonita-slots/',
-    save: { keyPrefixes: ['sirenaBonita.'], maxBytes: 64 * 1024, maxKeys: 4 },
-    sandbox: 'allow-scripts allow-pointer-lock',
-    allow: 'autoplay; fullscreen; gamepad',
-    timeoutMs: 20000,
-    ownBalanceNote: 'Sirena Bonita has its own play-money balance, separate from casino credits. Its progress in the lobby saves on this device.',
   },
 ];
 

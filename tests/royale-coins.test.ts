@@ -495,10 +495,10 @@ describe('verified payouts and bet limits (hub policies)', () => {
     const w = hubTab(new MemKV());
     expect(await w.reserve('royale-roulette', { roundId: rid(), stake: 5, meta: meta({ red: 10_000 }, 1) })).toEqual({ ok: false, reason: 'bad-round' });
     expect(await w.reserve('royale-roulette', { roundId: rid(), stake: 10_000, meta: { result: 99, bets: { red: 10_000 } } })).toEqual({ ok: false, reason: 'bad-round' });
-    expect(await w.reserve('royale-roulette', { roundId: rid(), stake: 5_000, meta: meta({ red: 5_000 }, 1) })).toEqual({ ok: false, reason: 'limit' });
+    expect(await w.reserve('royale-roulette', { roundId: rid(), stake: 4, meta: meta({ red: 4 }, 1) })).toEqual({ ok: false, reason: 'limit' }); // below the 5-coin minimum
     // one spot above the 100M per-spot limit, even though the round total is allowed
     expect(await w.reserve('royale-roulette', { roundId: rid(), stake: 200_000_000, meta: meta({ red: 200_000_000 }, 1) })).toEqual({ ok: false, reason: 'limit' });
-    expect(await w.reserve('royale-roulette', { roundId: rid(), stake: 20_000, meta: meta({ red: 10_000, black: 5_000, odd: 5_000 }, 1) })).toEqual({ ok: false, reason: 'limit' });
+    expect(await w.reserve('royale-roulette', { roundId: rid(), stake: 10_008, meta: meta({ red: 10_000, black: 4, odd: 4 }, 1) })).toEqual({ ok: false, reason: 'limit' });
     const bets: Record<string, number> = {};
     for (let i = 1; i <= 11; i++) bets[`n:${i}`] = 100_000_000; // 1.1B > 1B per round
     expect(await w.reserve('royale-roulette', { roundId: rid(), stake: 1_100_000_000, meta: meta(bets, 1) })).toEqual({ ok: false, reason: 'limit' });
@@ -525,11 +525,11 @@ describe('verified payouts and bet limits (hub policies)', () => {
     expect(hubResolvers()['royale-roulette'](meta({ 'n:3': 100_000_000 }, 3))).toBe(3_600_000_000n);
   });
 
-  it('per-game bet config: roulette presets 10K-100M; blackjack and plinko have their own rules; only built games can bet', async () => {
+  it('per-game bet config: roulette presets 5-100M; blackjack and plinko have their own rules; only built games can bet', async () => {
     const r = BET_CONFIG['royale-roulette'];
-    expect(r.presets[0]).toBe(10_000);
+    expect(r.presets).toEqual([5, 10, 25, 100, 500, 1_000, 10_000, 50_000, 100_000, 500_000, 1_000_000, 5_000_000, 10_000_000, 50_000_000, 100_000_000]);
     expect(r.presets.at(-1)).toBe(100_000_000);
-    expect(r).toMatchObject({ minBet: 10_000, maxBet: 100_000_000, maxRoundStake: 1_000_000_000, maxReturnMultiple: 36 });
+    expect(r).toMatchObject({ minBet: 5, maxBet: 100_000_000, maxRoundStake: 1_000_000_000, maxReturnMultiple: 36 });
     expect(BET_CONFIG.blackjack.rules).toMatchObject({ blackjackPays: '3:2', decks: 6 });
     expect(BET_CONFIG['royale-plinko'].rules).toMatchObject({ rows: [8, 10, 12, 14, 16], risk: ['low', 'medium', 'high'] });
     expect(BET_CONFIG.blackjack.rules).not.toEqual(BET_CONFIG['royale-plinko'].rules);
@@ -562,12 +562,16 @@ describe('verified payouts and bet limits (hub policies)', () => {
     };
     const e = new GameEngine({ bank, limits: BET_CONFIG['royale-roulette'], forcedResults: [17] });
     expect(e.balance).toBe(5_000_000_000n);
-    expect(e.place('n:17', 5_000)).toEqual({ ok: false, reason: 'limit' });
+    expect(e.place('n:17', 4)).toEqual({ ok: false, reason: 'limit' }); // below the 5-coin minimum
+    expect(e.place('n:17', 5)).toEqual({ ok: true });
+    e.clear();
     expect(e.place('n:17', 100_000_000)).toEqual({ ok: true });
     expect(e.place('n:17', 10_000)).toEqual({ ok: false, reason: 'limit' }); // spot above 100M
     expect(e.place('red', 10_000)).toEqual({ ok: true });
-    expect(e.half()).toEqual({ ok: true }); // red 5K falls below the 10K minimum and is removed
-    expect(e.slip.current).toEqual({ 'n:17': 50_000_000 });
+    expect(e.half()).toEqual({ ok: true }); // red halves to 5K, still above the 5-coin minimum
+    expect(e.slip.current).toEqual({ 'n:17': 50_000_000, red: 5_000 });
+    e.clear();
+    expect(e.place('n:17', 50_000_000)).toEqual({ ok: true });
     expect(e.double()).toEqual({ ok: true });
     const r = await e.beginRound();
     expect(r).toEqual({ ok: true, result: 17 });

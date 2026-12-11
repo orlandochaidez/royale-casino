@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SLOTS = [
   { id: 'dragon-fortune', folder: 'arcade/lucky-lights-slots', keys: 'dragonFortune.' },
-  { id: 'sirena-bonita', folder: 'arcade/sirena-bonita-slots', keys: 'sirenaBonita.' },
 ];
 const site = [process.env.SITE_DIR, join(root, '../orlandochaidez.github.io'), join(root, '../site-tmp')].filter(Boolean).find((d) => existsSync(join(d, SLOTS[0].folder)));
 const outRoot = join(root, 'public/slots');
