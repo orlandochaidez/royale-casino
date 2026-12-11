@@ -10,7 +10,7 @@ import { wallet, useSettings, store, recoverNow, recoverLogged, takeRecovered } 
 import { PERMANENT_SETTLE_FAILURES } from '../wallet/Wallet';
 import { BET_CONFIG, type NativeModuleProps } from './registry';
 
-export const PLINKO_MAX_BALLS = 10;
+export const PLINKO_MAX_BALLS = 25;
 
 export default function PlinkoNative({ gameId, onExit, onFullscreen }: NativeModuleProps) {
   const hub = useSettings();

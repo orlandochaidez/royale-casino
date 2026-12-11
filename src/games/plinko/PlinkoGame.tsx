@@ -31,7 +31,7 @@ export interface PlinkoHost {
   /** where the player's Plinko preferences are kept (bet, risk, rows, volume) */
   storage?: { getItem(k: string): string | null; setItem(k: string, v: string): void } | null;
   storagePrefix?: string;
-  /** hard ceiling for balls in flight; the player picks 1..this (default 10) */
+  /** hard ceiling for balls in flight; the player picks 1..this (default 25) */
   maxBallsCap?: number;
 }
 
@@ -43,9 +43,11 @@ interface Prefs {
   mute: boolean;
   ambience: boolean;
   maxBalls: number;
+  /** true once the player picks a balls-in-play count themselves */
+  maxBallsSet?: boolean;
   statsOpen: boolean;
 }
-const DEFAULT_PREFS: Prefs = { bet: '100000', risk: 'medium', rows: 12, volume: 0.6, mute: false, ambience: false, maxBalls: 5, statsOpen: true };
+const DEFAULT_PREFS: Prefs = { bet: '100000', risk: 'medium', rows: 12, volume: 0.6, mute: false, ambience: false, maxBalls: 25, statsOpen: true };
 /** Phones start with the stats folded so the board gets the room. */
 const wideScreen = () => typeof window === 'undefined' || window.innerWidth >= 900;
 
@@ -58,7 +60,9 @@ function loadPrefs(h: PlinkoHost): Prefs {
     if (!ROWS.includes(out.rows)) out.rows = DEFAULT_PREFS.rows;
     if (typeof out.bet !== 'string' || parseAmount(out.bet) === null) out.bet = DEFAULT_PREFS.bet;
     out.volume = Math.max(0, Math.min(1, Number(out.volume) || 0));
-    out.maxBalls = Math.max(1, Math.min(h.maxBallsCap ?? 10, Math.floor(Number(out.maxBalls) || 1)));
+    // Default is 25 balls in play; a stored count only sticks once the player picked it themselves.
+    if (p.maxBallsSet !== true) out.maxBalls = DEFAULT_PREFS.maxBalls;
+    out.maxBalls = Math.max(1, Math.min(h.maxBallsCap ?? 25, Math.floor(Number(out.maxBalls) || 1)));
     return out;
   } catch {
     return { ...DEFAULT_PREFS, statsOpen: wideScreen() };
@@ -140,7 +144,7 @@ function Amount({ value, exact, testId, className }: { value: bigint; exact?: bi
 
 export default function PlinkoGame({ host }: { host: PlinkoHost }) {
   const { bank, limits } = host;
-  const cap = Math.max(1, host.maxBallsCap ?? 10);
+  const cap = Math.max(1, host.maxBallsCap ?? 25);
   const reduced = host.settings.reducedMotion;
   const [prefs, setPrefsState] = useState<Prefs>(() => loadPrefs(host));
   const setPrefs = useCallback(
@@ -704,7 +708,7 @@ export default function PlinkoGame({ host }: { host: PlinkoHost }) {
           </label>
           <label className="pk-field">
             <span className="pk-label">Balls in play at once</span>
-            <select value={prefs.maxBalls} onChange={(e) => setPrefs({ maxBalls: Number(e.target.value) })} data-testid="pk-maxballs">
+            <select value={prefs.maxBalls} onChange={(e) => setPrefs({ maxBalls: Number(e.target.value), maxBallsSet: true })} data-testid="pk-maxballs">
               {Array.from({ length: cap }, (_, i) => i + 1).map((n) => (
                 <option key={n} value={n}>
                   {n}
