@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "sync-slots": "node scripts/sync-slots.mjs",
-    "build:preview": "node scripts/sync-slots.mjs && tsc --noEmit && VITE_STORAGE_NS=royale-casino-preview vite build --outDir dist-preview"
+    "build:preview": "node scripts/sync-slots.mjs && tsc --noEmit && VITE_STORAGE_NS=royale-casino-preview vite build --outDir dist-preview",
+    "build:scratchers-preview": "node scripts/sync-slots.mjs && tsc --noEmit && VITE_STORAGE_NS=royale-casino-scratchers-preview vite build --outDir dist-scratchers-preview"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

@@ -16,6 +16,7 @@ Live: https://orlandochaidez.com/arcade/casino/
 |---|---|---|---|
 | Royale Roulette | `native-verified` | Same source as the standalone game (`../royale-roulette/src`, Vite alias `@roulette`), rendered in the hub | Shared wallet |
 | Royale Plinko | `native-verified` | Built in this repo (`src/games/plinko/`, portable; hub glue `src/games/PlinkoNative.tsx`). Canvas 2D, crypto-fair, deterministic paths, multi-ball, auto. See [`docs/ROYALE_PLINKO.md`](docs/ROYALE_PLINKO.md) | Shared wallet |
+| Royale Scratchers | `native-verified` | Built in this repo (`src/games/scratchers/`). Four scratch-off tickets (Lucky 7s, Neon Fortune, Christmas Cash, Treasure Hunt), canvas foil, prize tables, My Tickets. One ticket = one held wallet round. See [`src/games/scratchers/README.md`](src/games/scratchers/README.md) | Shared wallet |
 | Dragon Fortune | `embedded-untrusted` | `<iframe sandbox="allow-scripts allow-pointer-lock">` of the hub's copy `slots/dragon-fortune/` | Its own (saved in a hub save slot) |
 | Sirena Bonita | `embedded-untrusted` | `<iframe sandbox="allow-scripts allow-pointer-lock">` of the hub's copy `slots/sirena-bonita/` | Its own (saved in a hub save slot) |
 
@@ -94,6 +95,9 @@ npm run build            # production -> dist/  (deployed to the site at arcade/
 npm run build:test       # test build -> dist-test/ (roulette honours ?result=N; window.__casino.wallet exposed)
 npm run build:preview    # production build with its own storage namespace -> dist-preview/ (for arcade/casino-preview/)
 python3 tests/e2e_plinko.py desk|phone|preview      # Plinko in a real browser (preview = the deployed preview URL)
+python3 tests/e2e_scratchers.py desk|phone|celebrate|preview   # Scratchers: real drag scratch, reload, settle once, celebrations
+npm run build:scratchers-preview                     # Scratchers preview build (own storage namespace) -> dist-scratchers-preview/
+python3 scripts/make_scratchers_thumb.py             # Scratchers lobby thumbnail from real screenshots of the tickets
 python3 tests/e2e_hub.py desk|deskslots|iphone|se|a360|a412|settlefail|saves_df|saves_sb|saves_standalone
 python3 tests/e2e_live.py desk|iphone|se            # read-only check of the deployed hub (SERVE_DIST=dist: check a local build)
 python3 scripts/make_thumbs.py                       # lobby thumbnails from real screenshots -> public/thumbs/
