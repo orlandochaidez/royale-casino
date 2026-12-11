@@ -83,7 +83,11 @@ async def run(view):
             n = await pg.locator('[data-testid^=card-]').count()
             ov = await overflow(pg)
             dz = await pg.locator('[data-testid=card-royale-coin-dozer]').count()
-            check('lobby loads with 5 game cards (incl. Coin Dozer), no sideways overflow', r.status == 200 and n == 5 and dz == 1 and ov['page'] and ov['inner'], f'status {r.status}, cards {n}, {ov}')
+            # 5 cards on a build without Scratchers, 6 with it (CARDS=6 to require it)
+            want = int(os.environ.get('CARDS', '0')) or None
+            sx = await pg.locator('[data-testid=card-royale-scratchers]').count()
+            ok_n = (n == want) if want else (n == 5 + sx)
+            check(f'lobby loads with {n} game cards (incl. Coin Dozer{", Scratchers" if sx else ""}), no sideways overflow', r.status == 200 and ok_n and dz == 1 and ov['page'] and ov['inner'], f'status {r.status}, cards {n}, {ov}')
             check('production build exposes no wallet handle', await pg.evaluate('window.__casino && window.__casino.wallet === undefined'))
             await pg.wait_for_timeout(800)
             await pg.screenshot(path=f'{OUT}/{TAG}_{view}_home.png')

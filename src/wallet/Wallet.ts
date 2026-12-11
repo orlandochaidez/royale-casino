@@ -70,6 +70,14 @@ export interface GamePolicy {
   validate?: (meta: unknown) => boolean;
   /** Credit-only collections (Coin Dozer tray). Absent for every other game: they cannot record or settle any. */
   collection?: CollectionPolicy;
+  /**
+   * Rounds held open by design (Royale Scratchers: a bought ticket waits, unscratched, until its player reveals it).
+   * recover() leaves such a round to its game, across reloads and tabs, until it is this many ms old, or until the
+   * ledger has grown to twice maxEntries behind it (compaction cannot fold past an open bet); then it settles it by the
+   * game's resolver like any stuck round. refill() does not wait for held rounds. Absent for every other game, so they
+   * recover exactly as before. Older builds never see this flag: they have no resolver for the game and skip its rounds.
+   */
+  holdOpenMs?: number;
 }
 
 /**
@@ -256,7 +264,15 @@ export class Wallet {
     return Object.prototype.hasOwnProperty.call(this.o.policies, gameId);
   }
   canRefill(): boolean {
-    return this.balance < this.threshold(this.s) && Object.keys(this.s.pending).length === 0;
+    return this.balance < this.threshold(this.s) && !this.blocksRefill(this.s);
+  }
+  /** An open round blocks the free refill, except a held one (a bought, unscratched ticket: its stake is already paid). */
+  private blocksRefill(s: WalletState): boolean {
+    return Object.values(s.pending).some((p) => !this.isHeld(p.gameId));
+  }
+  /** The game holds its rounds open by design (see GamePolicy.holdOpenMs). */
+  private isHeld(gameId: string): boolean {
+    return this.isTrusted(gameId) && (this.o.policies[gameId].holdOpenMs ?? 0) > 0;
   }
   private threshold(s: WalletState): bigint {
     return (BigInt(s.startingBalance) * BigInt(Math.round(this.o.refillBelow * 10000))) / 10000n;
@@ -353,7 +369,7 @@ export class Wallet {
   refill(): Promise<boolean> {
     return this.guarded<boolean | { ok: false; reason: TransientReason }>((s) => {
       const bal = balanceOf(s);
-      if (bal >= this.threshold(s) || Object.keys(s.pending).length) return false;
+      if (bal >= this.threshold(s) || this.blocksRefill(s)) return false;
       this.append(s, 'refill', `refill-${this.o.uuid()}`, 'casino', BigInt(s.startingBalance) - bal, 'free refill');
       return true;
     }).then((r) => r === true);
@@ -696,21 +712,30 @@ export class Wallet {
     own?: { gameId: string; createdBefore?: number },
   ): Promise<{ roundId: string; payout: bigint }[]> {
     let candidates: Record<string, PendingRound>;
+    let ledgerSize = 0;
     try {
-      candidates = this.readFresh(false).pending;
+      const fresh = this.readFresh(false);
+      candidates = fresh.pending;
+      ledgerSize = fresh.entries.length;
     } catch {
       return [];
     }
     const out: { roundId: string; payout: bigint }[] = [];
     const now = this.o.now();
     for (const p of Object.values(candidates)) {
-      const mine = p.ownerTab === this.o.tabId;
-      // A round open far longer than any spin is stuck (its tab keeps failing to settle it): settle it from here.
-      // Safe even if its tab retries at the same moment, because settle is idempotent per round id.
-      const stale = now - p.createdAt > this.o.staleRoundMs;
-      if (!stale) {
-        if (mine && !(own && own.gameId === p.gameId && (own.createdBefore === undefined || p.createdAt < own.createdBefore))) continue;
-        if (!mine && this.o.isTabAlive && (await this.o.isTabAlive(p.ownerTab))) continue;
+      if (this.isHeld(p.gameId)) {
+        // held open on purpose: only its own game settles it, unless it is very old or blocks compaction too long
+        const hold = this.o.policies[p.gameId].holdOpenMs!;
+        if (now - p.createdAt <= hold && ledgerSize <= this.o.maxEntries * 2) continue;
+      } else {
+        const mine = p.ownerTab === this.o.tabId;
+        // A round open far longer than any spin is stuck (its tab keeps failing to settle it): settle it from here.
+        // Safe even if its tab retries at the same moment, because settle is idempotent per round id.
+        const stale = now - p.createdAt > this.o.staleRoundMs;
+        if (!stale) {
+          if (mine && !(own && own.gameId === p.gameId && (own.createdBefore === undefined || p.createdAt < own.createdBefore))) continue;
+          if (!mine && this.o.isTabAlive && (await this.o.isTabAlive(p.ownerTab))) continue;
+        }
       }
       const resolve = resolvers[p.gameId];
       if (!resolve) continue;

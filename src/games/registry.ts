@@ -15,6 +15,8 @@ import { resolveRound as plinkoResolve, stakeOfRound as plinkoStake, validateRou
 import { MAX_MULTIPLIER_BP } from './plinko/tables';
 // Coin Dozer: pure payout/stake/rule checks only (tiny); three.js + Rapier load when the game opens.
 import { DOZER_BET_CONFIG, dozerPolicy } from './coin-dozer/adapter/policy';
+// Scratchers: pure ticket rules only (small); the shop, foil and artwork load when the game opens.
+import { SCRATCHERS_BET_CONFIG, scratchersPolicy } from './scratchers/policy';
 import type { CollectionPolicy, GamePolicy } from '../wallet/Wallet';
 import type { SlotSavePolicy } from '../slots/saveBridge';
 
@@ -30,7 +32,7 @@ export interface GameBetConfig extends BetLimits {
   rules: Record<string, string | number | boolean | number[] | string[]>;
 }
 
-export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko' | 'royale-coin-dozer', GameBetConfig> = {
+export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko' | 'royale-coin-dozer' | 'royale-scratchers', GameBetConfig> = {
   'royale-roulette': {
     ...HUB_ROULETTE_LIMITS, // presets 10K, 50K, 100K, 500K, 1M, 5M, 10M, 50M, 100M; 10K-100M per spot; 1B per round
     maxReturnMultiple: ROULETTE_MAX_RETURN_MULTIPLE,
@@ -59,6 +61,9 @@ export const BET_CONFIG: Record<'royale-roulette' | 'blackjack' | 'royale-plinko
   // One drop = one round: stake = the drop cost (10K-5M). Coins reaching the tray are paid at once through the wallet's
   // credit-only collection settlement, priced by the wallet from the dozer's payout table (src/games/coin-dozer/economy).
   'royale-coin-dozer': DOZER_BET_CONFIG,
+  // One ticket = one round: stake = the ticket price (100K-10M). The prize is recomputed by the hub from the stored
+  // ticket (src/games/scratchers/engine); the round stays open until the ticket is fully scratched.
+  'royale-scratchers': SCRATCHERS_BET_CONFIG,
 };
 
 export type TrustLevel = 'native-verified' | 'embedded-untrusted';
@@ -95,6 +100,8 @@ export interface NativeGame extends BaseGame {
   validateRound?: (meta: unknown) => boolean;
   /** Credit-only collections priced by the wallet (Coin Dozer's instant tray payout). Other games have none. */
   collection?: CollectionPolicy;
+  /** Rounds held open across reloads until the game settles them (Scratchers tickets). Other games have none. */
+  holdOpenMs?: number;
   load: () => Promise<{ default: ComponentType<NativeModuleProps> }>;
   /** The game's own standalone page, for reference. */
   standaloneUrl?: string;
@@ -179,6 +186,26 @@ export const GAMES: GameConfig[] = [
     load: () => import('./coin-dozer/adapter/CoinDozerNative'),
   },
   {
+    id: 'royale-scratchers',
+    name: 'Royale Scratchers',
+    tagline: 'Four scratch-off tickets. Scratch the foil, win up to 50,000×.',
+    category: 'Arcade',
+    trust: 'native-verified',
+    badge: 'Shared wallet',
+    art: {
+      bg: 'radial-gradient(circle at 20% 80%, rgba(255, 20, 147, 0.35), transparent 45%), radial-gradient(circle at 85% 15%, rgba(0, 255, 102, 0.22), transparent 45%), linear-gradient(135deg, #3a2a08 0%, #1a1030 55%, #080d1a 100%)',
+      glyph: '🎟️',
+      thumb: './thumbs/royale-scratchers.webp',
+    },
+    maxReturnMultiple: scratchersPolicy.maxReturnMultiple,
+    betConfig: BET_CONFIG['royale-scratchers'],
+    resolvePending: (meta) => scratchersPolicy.resolve(meta),
+    stakeOf: (meta) => scratchersPolicy.stakeOf(meta),
+    validateRound: (meta) => scratchersPolicy.validate(meta),
+    holdOpenMs: scratchersPolicy.holdOpenMs,
+    load: () => import('./scratchers/ScratchersNative'),
+  },
+  {
     id: 'dragon-fortune',
     name: 'Dragon Fortune',
     tagline: 'Lucky Lights 5-reel slot with four jackpots.',
@@ -242,6 +269,7 @@ export function walletPolicies(): Record<string, GamePolicy> {
         limits: { minStake: g.betConfig.minBet, maxStake: g.betConfig.maxRoundStake },
         validate: g.validateRound,
         ...(g.collection ? { collection: g.collection } : {}),
+        ...(g.holdOpenMs ? { holdOpenMs: g.holdOpenMs } : {}),
       };
   return out;
 }
