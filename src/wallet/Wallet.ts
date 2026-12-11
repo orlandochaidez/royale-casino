@@ -1,6 +1,11 @@
 /**
- * Shared virtual-credit wallet for the Royale Casino hub.
+ * Shared Royale Coins (RC) wallet for the Royale Casino hub.
  * Virtual credits only. No monetary value. No cash-out. Not real gambling.
+ *
+ * Amounts are exact: BigInt in memory, canonical decimal strings in storage (schema v2, key royale-casino:wallet:v2).
+ * A wallet saved by the original build (schema v1, numbers, key royale-casino:wallet:v1) keeps working as it is
+ * ("legacy" format) until it is migrated; migration is opt-in by configuration, backs up the v1 ledger first, and can
+ * be rolled back (see migrate(), rollbackMigration(), restorePreMigrationBackup()).
  *
  * What it guarantees (inside one browser profile):
  *  - append-only, hash-chained ledger; every entry records balanceAfter
@@ -14,7 +19,22 @@
  * edits detectable (the wallet then resets itself and says so), but anyone can recompute the hashes; a pure
  * client-side wallet is not a security boundary against its own user.
  */
-import { balanceOf, entryHash, GENESIS, verifyState, type EntryType, type LedgerEntry, type PendingRound, type WalletState } from './ledger';
+import {
+  balanceOf,
+  downcastToV1,
+  entryHash,
+  GENESIS,
+  upcastV1,
+  verifyState,
+  verifyStateV1,
+  UnsafeForV1Error,
+  type EntryType,
+  type LedgerEntry,
+  type PendingRound,
+  type WalletState,
+  type WalletStateV1,
+} from './ledger';
+import { tryRC, toRC, RC_MAX, type RCInput } from '@roulette/engine/rc';
 
 export interface KV {
   getItem(k: string): string | null;
@@ -36,6 +56,25 @@ export interface ChannelLike {
 export interface GamePolicy {
   /** Highest return a single round can pay, as a multiple of its stake (roulette straight-up: 36). */
   maxReturnMultiple: number;
+  /**
+   * The hub's own payout calculation for a round, from the data stored with it at reserve time. When present, settle()
+   * accepts only exactly this payout (a game cannot claim more than its own rules give). Throws on unreadable data.
+   */
+  resolve?: (meta: unknown) => RCInput;
+  /** Stake implied by the round data; reserve() refuses a round whose stake does not match it. */
+  stakeOf?: (meta: unknown) => RCInput;
+  /** Per-round stake limits for this game. */
+  limits?: { minStake?: RCInput; maxStake?: RCInput };
+  /** Game-specific check of the round data against the game's own rules (roulette: per-spot bet limits). */
+  validate?: (meta: unknown) => boolean;
+}
+
+/** 'rollback': convert this device's v2 wallet back to v1 on load (before redeploying an older build). */
+export type MigrationMode = 'off' | 'opt-in' | 'auto' | 'rollback';
+export interface GrantConfig {
+  enabled: boolean;
+  target: RCInput;
+  raiseStartingBalance?: boolean;
 }
 
 export interface WalletOptions {
@@ -46,7 +85,14 @@ export interface WalletOptions {
   tabId: string;
   /** native-verified games only: the only ids that may bet or settle */
   policies: Record<string, GamePolicy>;
-  startingBalance?: number;
+  /** Starting RC for a brand-new wallet (default 5,000,000,000). */
+  startingBalance?: RCInput;
+  /** Storage key of a v1 (pre-RC) wallet. */
+  legacyKey?: string;
+  /** Whether migrate-on-load runs (migrateIfEnabled). Default 'off'. */
+  migrationMode?: MigrationMode;
+  /** One-time migration top-up. Default disabled. */
+  migrationGrant?: GrantConfig;
   /** refill allowed below this fraction of the starting balance */
   refillBelow?: number;
   isTabAlive?: (tabId: string) => Promise<boolean>;
@@ -59,8 +105,18 @@ export interface WalletOptions {
 
 /** Failures that leave storage untouched and can succeed later: a full or unavailable disk, a lock that never came free. */
 export type TransientReason = 'storage' | 'lock-timeout';
-export type ReserveResult = { ok: true; balance: number } | { ok: false; reason: 'untrusted-game' | 'bad-stake' | 'duplicate-round' | 'insufficient' | 'integrity' | TransientReason };
-export type SettleResult = { ok: true; already: boolean; balance: number } | { ok: false; reason: 'untrusted-game' | 'unknown-round' | 'wrong-game' | 'bad-payout' | 'integrity' | TransientReason };
+/** 'needs-migration': a legacy (v1) wallet cannot store this value exactly; the round stays open until migration. */
+export type ReserveResult =
+  | { ok: true; balance: bigint }
+  | { ok: false; reason: 'untrusted-game' | 'bad-stake' | 'bad-round' | 'limit' | 'duplicate-round' | 'insufficient' | 'integrity' | 'needs-migration' | TransientReason };
+export type SettleResult =
+  | { ok: true; already: boolean; balance: bigint }
+  | { ok: false; reason: 'untrusted-game' | 'unknown-round' | 'wrong-game' | 'bad-payout' | 'integrity' | 'needs-migration' | TransientReason };
+export type MigrateResult =
+  | { ok: true; already: boolean; balance: bigint; backupKey?: string }
+  | { ok: false; reason: 'integrity' | 'verify-failed' | 'opted-out' | TransientReason };
+export type RollbackResult = { ok: true; balance: bigint } | { ok: false; reason: 'not-migrated' | 'unsafe-values' | 'no-backup' | 'open-rounds' | TransientReason };
+export type GrantResult = { ok: true; already: boolean; amount: bigint } | { ok: false; reason: 'disabled' | 'not-migrated' | 'open-rounds' | TransientReason };
 /** Settle failures that can never succeed by retrying. */
 export const PERMANENT_SETTLE_FAILURES = ['untrusted-game', 'unknown-round', 'wrong-game', 'bad-payout'] as const;
 
@@ -78,11 +134,32 @@ class StorageWriteError extends Error {
   }
 }
 
-export const WALLET_KEY = 'royale-casino:wallet:v1';
-export const DEFAULT_START = 1_000_000;
+/** Schema v2 (Royale Coins, exact strings). */
+export const WALLET_KEY = 'royale-casino:wallet:v2';
+/** Schema v1 (original wallet, numbers). Read in legacy mode; never deleted by migration. */
+export const LEGACY_WALLET_KEY = 'royale-casino:wallet:v1';
+/** Untouched copy of the v1 ledger, written just before a migration. */
+export const PRE_MIGRATION_BACKUP_KEY = 'royale-casino:wallet:v1:pre-rc-migration';
+/** Copy of the v2 ledger taken when a migration is rolled back. */
+export const ROLLED_BACK_KEY = 'royale-casino:wallet:v2:rolled-back';
+/** Set by a rollback: this device is never auto-migrated again. */
+export const MIGRATION_OPTOUT_KEY = 'royale-casino:wallet:rc-migration-optout';
+export const MIGRATION_GRANT_ID = 'rc-migration-topup-v2';
+/** New demo players: 5,000,000,000 RC. */
+export const DEFAULT_START = 5_000_000_000n;
+
+export type StorageFormat = 'v1' | 'v2';
+class NeedsMigrationError extends Error {
+  constructor() {
+    super('needs-migration');
+    this.name = 'NeedsMigrationError';
+  }
+}
 
 export class Wallet {
   private s: WalletState;
+  /** How the current state is stored: v2 (exact strings) or v1 (legacy numbers, not migrated yet). */
+  private fmt: StorageFormat = 'v2';
   private readonly o: Required<Omit<WalletOptions, 'channel' | 'isTabAlive'>> & Pick<WalletOptions, 'channel' | 'isTabAlive'>;
   private subs = new Set<() => void>();
   /** Set when the stored ledger failed its integrity check and the wallet started over. */
@@ -91,6 +168,9 @@ export class Wallet {
   constructor(opts: WalletOptions) {
     this.o = {
       key: WALLET_KEY,
+      legacyKey: LEGACY_WALLET_KEY,
+      migrationMode: 'off',
+      migrationGrant: { enabled: false, target: DEFAULT_START },
       startingBalance: DEFAULT_START,
       refillBelow: 0.1,
       now: () => Date.now(),
@@ -99,6 +179,8 @@ export class Wallet {
       staleRoundMs: 5 * 60_000,
       ...opts,
     } as any;
+    const start = tryRC(this.o.startingBalance);
+    if (start === null || start <= 0n || start > RC_MAX) throw new RangeError('bad starting balance');
     this.s = this.readFresh(true);
     this.o.channel?.addEventListener('message', (e) => {
       // Only a "changed" ping from another tab of this wallet; it carries no amounts and just triggers a re-read.
@@ -108,11 +190,26 @@ export class Wallet {
   }
 
   // ---------- reads ----------
-  get balance(): number {
+  /** Exact balance. */
+  get balance(): bigint {
     return balanceOf(this.s);
   }
-  get startingBalance() {
-    return this.s.startingBalance;
+  get startingBalance(): bigint {
+    return BigInt(this.s.startingBalance);
+  }
+  /** Storage format of the wallet on this device: 'v1' until migrated. */
+  get storageFormat(): StorageFormat {
+    return this.fmt;
+  }
+  migrationInfo() {
+    return this.s.migration ? { ...this.s.migration } : null;
+  }
+  grantsApplied(): readonly string[] {
+    return [...(this.s.grants ?? [])];
+  }
+  /** Free refill threshold, exact. */
+  get refillThreshold(): bigint {
+    return this.threshold(this.s);
   }
   get walletId() {
     return this.s.walletId;
@@ -128,7 +225,10 @@ export class Wallet {
     return Object.prototype.hasOwnProperty.call(this.o.policies, gameId);
   }
   canRefill(): boolean {
-    return this.balance < Math.floor(this.s.startingBalance * this.o.refillBelow) && Object.keys(this.s.pending).length === 0;
+    return this.balance < this.threshold(this.s) && Object.keys(this.s.pending).length === 0;
+  }
+  private threshold(s: WalletState): bigint {
+    return (BigInt(s.startingBalance) * BigInt(Math.round(this.o.refillBelow * 10000))) / 10000n;
   }
   verify(): string[] {
     return verifyState(this.s);
@@ -147,28 +247,72 @@ export class Wallet {
   }
 
   // ---------- writes (all under the cross-tab lock, all re-read storage first) ----------
-  reserve(gameId: string, r: { roundId: string; stake: number; meta: unknown }): Promise<ReserveResult> {
+  /**
+   * Take a round's stake and persist the round (with its already-decided outcome data) as pending.
+   * The only way a game takes coins. `stake` is exact (bigint, safe-integer number, or decimal string).
+   */
+  reserve(gameId: string, r: { roundId: string; stake: RCInput; meta: unknown }): Promise<ReserveResult> {
     return this.guarded<ReserveResult>((s) => {
       if (!this.isTrusted(gameId)) return { ok: false, reason: 'untrusted-game' };
-      if (!Number.isSafeInteger(r.stake) || r.stake <= 0) return { ok: false, reason: 'bad-stake' };
+      const stake = tryRC(r.stake);
+      if (stake === null || stake <= 0n || stake > RC_MAX) return { ok: false, reason: 'bad-stake' };
+      const pol = this.o.policies[gameId];
+      if (pol.stakeOf) {
+        let implied: bigint | null = null;
+        try {
+          implied = toRC(pol.stakeOf(r.meta));
+        } catch {
+          implied = null;
+        }
+        if (implied === null || implied !== stake) return { ok: false, reason: 'bad-round' };
+      }
+      const min = pol.limits?.minStake !== undefined ? tryRC(pol.limits.minStake) : null;
+      const max = pol.limits?.maxStake !== undefined ? tryRC(pol.limits.maxStake) : null;
+      if ((min !== null && stake < min) || (max !== null && stake > max)) return { ok: false, reason: 'limit' };
+      if (pol.validate) {
+        let ok = false;
+        try {
+          ok = pol.validate(r.meta) === true;
+        } catch {
+          ok = false;
+        }
+        if (!ok) return { ok: false, reason: 'limit' };
+      }
       if (typeof r.roundId !== 'string' || r.roundId.length < 8 || s.pending[r.roundId] || this.knownRound(s, r.roundId)) return { ok: false, reason: 'duplicate-round' };
-      if (balanceOf(s) < r.stake) return { ok: false, reason: 'insufficient' };
-      this.append(s, 'bet', r.roundId, gameId, r.stake);
-      s.pending[r.roundId] = { roundId: r.roundId, gameId, stake: r.stake, meta: r.meta, createdAt: this.o.now(), ownerTab: this.o.tabId };
+      if (balanceOf(s) < stake) return { ok: false, reason: 'insufficient' };
+      this.append(s, 'bet', r.roundId, gameId, stake);
+      s.pending[r.roundId] = { roundId: r.roundId, gameId, stake: stake.toString(), meta: r.meta, createdAt: this.o.now(), ownerTab: this.o.tabId };
       return { ok: true, balance: balanceOf(s) };
     });
   }
 
-  settle(gameId: string, roundId: string, payout: number): Promise<SettleResult> {
+  /**
+   * Pay a pending round, exactly once per round id (a repeat returns ok + already and pays nothing).
+   * The payout must be within the game's cap and, when the game has a resolver, equal to the hub's own calculation.
+   */
+  settle(gameId: string, roundId: string, payout: RCInput): Promise<SettleResult> {
     return this.guarded<SettleResult>((s) => {
       if (!this.isTrusted(gameId)) return { ok: false, reason: 'untrusted-game' };
       if (this.isSettled(s, roundId)) return { ok: true, already: true, balance: balanceOf(s) };
       const p = s.pending[roundId];
       if (!p) return { ok: false, reason: 'unknown-round' };
       if (p.gameId !== gameId) return { ok: false, reason: 'wrong-game' };
-      const cap = p.stake * this.o.policies[gameId].maxReturnMultiple;
-      if (!Number.isSafeInteger(payout) || payout < 0 || payout > cap) return { ok: false, reason: 'bad-payout' };
-      this.append(s, 'payout', roundId, gameId, payout);
+      const pay = tryRC(payout);
+      const stake = BigInt(p.stake);
+      const pol = this.o.policies[gameId];
+      const cap = stake * BigInt(Math.max(0, Math.floor(pol.maxReturnMultiple)));
+      if (pay === null || pay < 0n || pay > cap) return { ok: false, reason: 'bad-payout' };
+      if (pol.resolve) {
+        let expected: bigint | null;
+        try {
+          expected = toRC(pol.resolve(p.meta));
+        } catch {
+          expected = null;
+        }
+        // Unreadable round data can only be refunded (recover() does that); anything else must match the hub's math.
+        if (expected === null ? pay !== stake : pay !== expected) return { ok: false, reason: 'bad-payout' };
+      }
+      this.append(s, 'payout', roundId, gameId, pay);
       delete s.pending[roundId];
       return { ok: true, already: false, balance: balanceOf(s) };
     });
@@ -178,10 +322,209 @@ export class Wallet {
   refill(): Promise<boolean> {
     return this.guarded<boolean | { ok: false; reason: TransientReason }>((s) => {
       const bal = balanceOf(s);
-      if (bal >= Math.floor(s.startingBalance * this.o.refillBelow) || Object.keys(s.pending).length) return false;
-      this.append(s, 'refill', `refill-${this.o.uuid()}`, 'casino', s.startingBalance - bal, 'free refill');
+      if (bal >= this.threshold(s) || Object.keys(s.pending).length) return false;
+      this.append(s, 'refill', `refill-${this.o.uuid()}`, 'casino', BigInt(s.startingBalance) - bal, 'free refill');
       return true;
     }).then((r) => r === true);
+  }
+
+  // ---------- schema migration (v1 numbers -> v2 exact strings) ----------
+
+  /**
+   * What the configured mode asks for on load: 'auto' migrates a v1 wallet (unless this device rolled back before);
+   * 'rollback' converts a v2 wallet back to v1 with its progress (refused, and left on v2, when a value exceeds 2^53).
+   * 'off' and 'opt-in' do nothing here.
+   */
+  async applyMigrationMode(): Promise<MigrateResult | RollbackResult | null> {
+    if (this.o.migrationMode === 'rollback') return this.fmt === 'v2' ? this.rollbackMigration() : null;
+    return this.migrateIfEnabled();
+  }
+
+  /** Migrate on load only when configured to ('auto') and this device has not rolled back before. */
+  async migrateIfEnabled(): Promise<MigrateResult | null> {
+    if (this.o.migrationMode !== 'auto' || this.fmt !== 'v1') return null;
+    return this.migrate('auto');
+  }
+
+  /**
+   * Convert a legacy v1 wallet to v2, once, under the cross-tab lock:
+   *  1. re-read storage; if a v2 wallet already exists, nothing to do (another tab migrated)
+   *  2. verify the v1 ledger; a ledger that fails its check is never migrated
+   *  3. write an untouched copy of the v1 data to PRE_MIGRATION_BACKUP_KEY and read it back
+   *  4. convert (same entries, same hashes, amounts as strings), verify, check the balance is identical
+   *  5. write the v2 key and read it back; on any failure remove the v2 key so the wallet stays v1
+   * Balances are preserved exactly. Nothing is added (see applyMigrationGrant). The v1 key is left in place.
+   * Slot save data (royale-casino:slot-saves:*) is never read: no other balance is imported.
+   */
+  migrate(trigger: 'auto' | 'opt-in' | 'manual' = 'manual'): Promise<MigrateResult> {
+    return this.locked<MigrateResult>(() => {
+      if (trigger === 'auto' && this.optedOut()) return { ok: false, reason: 'opted-out' };
+      const cur = this.readFresh(false);
+      if (this.fmt === 'v2') {
+        this.s = cur;
+        return { ok: true, already: true, balance: balanceOf(cur) };
+      }
+      const raw1 = this.get(this.o.legacyKey);
+      let v1: WalletStateV1 | null = null;
+      try {
+        v1 = raw1 ? JSON.parse(raw1) : null;
+      } catch {
+        v1 = null;
+      }
+      if (!raw1 || !v1 || verifyStateV1(v1).length) return { ok: false, reason: 'integrity' };
+      try {
+        this.o.storage.setItem(PRE_MIGRATION_BACKUP_KEY, raw1);
+      } catch {
+        return { ok: false, reason: 'storage' };
+      }
+      if (this.get(PRE_MIGRATION_BACKUP_KEY) !== raw1) return { ok: false, reason: 'storage' };
+      const up = upcastV1(v1);
+      const before = balanceOf(up);
+      const s2: WalletState = {
+        ...up,
+        migration: { from: 1, to: 2, at: this.o.now(), backupKey: PRE_MIGRATION_BACKUP_KEY, balanceAtMigration: before.toString(), entriesAtMigration: v1.entries.length },
+        grants: [],
+      };
+      if (verifyState(s2).length || balanceOf(s2) !== before) return { ok: false, reason: 'verify-failed' };
+      const json = JSON.stringify(s2);
+      try {
+        this.o.storage.setItem(this.o.key, json);
+      } catch {
+        this.remove(this.o.key);
+        return { ok: false, reason: 'storage' };
+      }
+      const back = this.get(this.o.key);
+      let ok = back === json;
+      if (ok) {
+        try {
+          const p = JSON.parse(back!) as WalletState;
+          ok = verifyState(p).length === 0 && balanceOf(p) === before;
+        } catch {
+          ok = false;
+        }
+      }
+      if (!ok) {
+        this.remove(this.o.key);
+        return { ok: false, reason: 'verify-failed' };
+      }
+      this.s = s2;
+      this.fmt = 'v2';
+      this.notify();
+      this.emitSafe();
+      return { ok: true, already: false, balance: before, backupKey: PRE_MIGRATION_BACKUP_KEY };
+    });
+  }
+
+  /**
+   * One-time "migration grant": tops a MIGRATED wallet up to the configured target, as a single ledger-recorded
+   * refill entry (note "migration grant"). Disabled unless configured. Idempotent: recorded in `grants`, which
+   * compaction never folds, so it can never be applied twice. Never reduces a balance; a wallet already at or above
+   * the target is marked done with no entry.
+   */
+  applyMigrationGrant(): Promise<GrantResult> {
+    return this.guarded<GrantResult>((s) => {
+      const g = this.o.migrationGrant;
+      if (!g?.enabled) return { ok: false, reason: 'disabled' };
+      if (this.fmt !== 'v2' || !s.migration) return { ok: false, reason: 'not-migrated' };
+      if ((s.grants ?? []).includes(MIGRATION_GRANT_ID)) return { ok: true, already: true, amount: 0n };
+      if (Object.keys(s.pending).length) return { ok: false, reason: 'open-rounds' };
+      const target = toRC(g.target);
+      const bal = balanceOf(s);
+      const amount = bal < target ? target - bal : 0n;
+      if (amount > 0n) this.append(s, 'refill', `rc-grant:${MIGRATION_GRANT_ID}:${s.walletId}`, 'casino', amount, 'migration grant');
+      if (g.raiseStartingBalance && BigInt(s.startingBalance) < target) s.startingBalance = target.toString();
+      s.grants = [...(s.grants ?? []), MIGRATION_GRANT_ID];
+      return { ok: true, already: false, amount };
+    });
+  }
+
+  /**
+   * Roll a migrated (or brand-new v2) wallet back to the v1 format WITH its current progress: converts to numbers,
+   * writes the v1 key, keeps a copy of the v2 data at ROLLED_BACK_KEY, removes the v2 key, and marks this device as
+   * opted out of auto-migration. Refused when any value is above 2^53 (v1 cannot hold it exactly): use
+   * restorePreMigrationBackup() instead, which loses progress made since the migration.
+   */
+  rollbackMigration(): Promise<RollbackResult> {
+    return this.locked<RollbackResult>(() => {
+      const cur = this.readFresh(false);
+      if (this.fmt !== 'v2') return { ok: false, reason: 'not-migrated' };
+      if (Object.keys(cur.pending).length) return { ok: false, reason: 'open-rounds' };
+      let v1: WalletStateV1;
+      try {
+        v1 = downcastToV1(cur);
+      } catch {
+        return { ok: false, reason: 'unsafe-values' };
+      }
+      const raw2 = this.get(this.o.key);
+      try {
+        if (raw2) this.o.storage.setItem(ROLLED_BACK_KEY, raw2);
+        this.o.storage.setItem(this.o.legacyKey, JSON.stringify(v1));
+        this.o.storage.setItem(MIGRATION_OPTOUT_KEY, '1');
+      } catch {
+        return { ok: false, reason: 'storage' };
+      }
+      this.remove(this.o.key);
+      this.s = upcastV1(v1);
+      this.fmt = 'v1';
+      this.notify();
+      this.emitSafe();
+      return { ok: true, balance: balanceOf(this.s) };
+    });
+  }
+
+  /** Last resort: put the untouched pre-migration v1 ledger back (progress since the migration is lost). */
+  restorePreMigrationBackup(): Promise<RollbackResult> {
+    return this.locked<RollbackResult>(() => {
+      const raw1 = this.get(PRE_MIGRATION_BACKUP_KEY);
+      let v1: WalletStateV1 | null = null;
+      try {
+        v1 = raw1 ? JSON.parse(raw1) : null;
+      } catch {
+        v1 = null;
+      }
+      if (!raw1 || !v1 || verifyStateV1(v1).length) return { ok: false, reason: 'no-backup' };
+      const raw2 = this.get(this.o.key);
+      try {
+        if (raw2) this.o.storage.setItem(ROLLED_BACK_KEY, raw2);
+        this.o.storage.setItem(this.o.legacyKey, raw1);
+        this.o.storage.setItem(MIGRATION_OPTOUT_KEY, '1');
+      } catch {
+        return { ok: false, reason: 'storage' };
+      }
+      this.remove(this.o.key);
+      this.s = upcastV1(v1);
+      this.fmt = 'v1';
+      this.notify();
+      this.emitSafe();
+      return { ok: true, balance: balanceOf(this.s) };
+    });
+  }
+
+  private optedOut() {
+    return this.get(MIGRATION_OPTOUT_KEY) === '1';
+  }
+  private get(k: string): string | null {
+    try {
+      return this.o.storage.getItem(k);
+    } catch {
+      return null;
+    }
+  }
+  private remove(k: string) {
+    try {
+      this.o.storage.removeItem(k);
+    } catch {
+      /* ignore */
+    }
+  }
+  /** Run fn under the cross-tab lock; lock/storage failures become a transient result. */
+  private async locked<T>(fn: () => T): Promise<T | { ok: false; reason: TransientReason }> {
+    try {
+      return await this.o.lock.run(fn);
+    } catch (e) {
+      if (e instanceof LockTimeoutError || (e as Error)?.name === 'LockTimeoutError' || (e as Error)?.name === 'AbortError') return { ok: false, reason: 'lock-timeout' };
+      return { ok: false, reason: 'storage' };
+    }
   }
 
   /**
@@ -190,16 +533,16 @@ export class Wallet {
    * Each round pays exactly once: settle is idempotent and runs under the lock.
    */
   async recover(
-    resolvers: Record<string, (meta: unknown) => number>,
+    resolvers: Record<string, (meta: unknown) => RCInput>,
     own?: { gameId: string; createdBefore?: number },
-  ): Promise<{ roundId: string; payout: number }[]> {
+  ): Promise<{ roundId: string; payout: bigint }[]> {
     let candidates: Record<string, PendingRound>;
     try {
       candidates = this.readFresh(false).pending;
     } catch {
       return [];
     }
-    const out: { roundId: string; payout: number }[] = [];
+    const out: { roundId: string; payout: bigint }[] = [];
     const now = this.o.now();
     for (const p of Object.values(candidates)) {
       const mine = p.ownerTab === this.o.tabId;
@@ -212,13 +555,14 @@ export class Wallet {
       }
       const resolve = resolvers[p.gameId];
       if (!resolve) continue;
-      let payout: number;
+      const stake = BigInt(p.stake);
+      let payout: bigint;
       try {
-        payout = resolve(p.meta);
+        payout = toRC(resolve(p.meta));
       } catch {
-        payout = p.stake; // unreadable round data: refund the stake rather than lose it
+        payout = stake; // unreadable round data: refund the stake rather than lose it
       }
-      if (!Number.isSafeInteger(payout) || payout < 0) payout = p.stake;
+      if (payout < 0n) payout = stake;
       const r = await this.settle(p.gameId, p.roundId, payout);
       if (r.ok && !r.already) out.push({ roundId: p.roundId, payout });
       if (!r.ok && (r.reason === 'storage' || r.reason === 'lock-timeout')) break; // storage is down: try again later
@@ -234,17 +578,18 @@ export class Wallet {
     return s.checkpoint.settled.includes(roundId) || s.entries.some((e) => e.type === 'payout' && e.roundId === roundId);
   }
 
-  private append(s: WalletState, type: EntryType, roundId: string, gameId: string, amount: number, note?: string) {
+  private append(s: WalletState, type: EntryType, roundId: string, gameId: string, amount: bigint, note?: string) {
     const last = s.entries[s.entries.length - 1];
     const bal = balanceOf(s) + (type === 'bet' ? -amount : amount);
+    if (amount < 0n || bal < 0n || bal > RC_MAX) throw new RangeError('amount out of range');
     const base = {
       id: this.o.uuid(),
       seq: (last ? last.seq : s.checkpoint.seq) + 1,
       roundId,
       gameId,
       type,
-      amount,
-      balanceAfter: bal,
+      amount: amount.toString(),
+      balanceAfter: bal.toString(),
       timestamp: this.o.now(),
       prev: last ? last.hash : s.checkpoint.hash,
       ...(note ? { note } : {}),
@@ -258,6 +603,7 @@ export class Wallet {
       return await this.mutate(fn);
     } catch (e) {
       if (e instanceof LockTimeoutError || (e as Error)?.name === 'LockTimeoutError' || (e as Error)?.name === 'AbortError') return { ok: false, reason: 'lock-timeout' };
+      if (e instanceof NeedsMigrationError) return { ok: false, reason: 'needs-migration' } as any;
       return { ok: false, reason: 'storage' };
     }
   }
@@ -283,19 +629,30 @@ export class Wallet {
    * compaction of settled history) and try once more. Pending rounds and the balance are never dropped.
    */
   private write(s: WalletState) {
-    const json = () => JSON.stringify(s);
+    // A legacy wallet is written back in its own v1 format (numbers), so it stays readable by the original build.
+    const key = this.fmt === 'v1' ? this.o.legacyKey : this.o.key;
+    const json = () => {
+      if (this.fmt !== 'v1') return JSON.stringify(s);
+      try {
+        return JSON.stringify(downcastToV1(s));
+      } catch (e) {
+        if (e instanceof UnsafeForV1Error) throw new NeedsMigrationError();
+        throw e;
+      }
+    };
+    const first = json(); // NeedsMigrationError escapes here, before anything is written
     try {
-      this.o.storage.setItem(this.o.key, json());
+      this.o.storage.setItem(key, first);
       return;
     } catch (e1) {
       try {
-        this.o.storage.removeItem(`${this.o.key}:corrupt`);
+        this.o.storage.removeItem(`${key}:corrupt`);
       } catch {
         /* ignore */
       }
       this.compact(s, Math.max(8, Math.floor(this.o.maxEntries / 8)), 500);
       try {
-        this.o.storage.setItem(this.o.key, json());
+        this.o.storage.setItem(key, json());
       } catch (e2) {
         throw new StorageWriteError(e2 ?? e1);
       }
@@ -344,47 +701,75 @@ export class Wallet {
   }
 
   private fresh(): WalletState {
+    const start = toRC(this.o.startingBalance);
     const s: WalletState = {
-      v: 1,
+      v: 2,
       walletId: this.o.uuid(),
-      startingBalance: this.o.startingBalance,
-      checkpoint: { seq: 0, balance: 0, hash: GENESIS, settled: [] },
+      startingBalance: start.toString(),
+      checkpoint: { seq: 0, balance: '0', hash: GENESIS, settled: [] },
       entries: [],
       pending: {},
+      grants: [],
     };
-    this.append(s, 'refill', `grant-${s.walletId}`, 'casino', this.o.startingBalance, 'starting credits');
+    this.append(s, 'refill', `grant-${s.walletId}`, 'casino', start, 'starting credits');
     return s;
   }
 
-  /** Read and verify storage. A missing wallet starts fresh; a corrupted one is backed up and replaced. */
+  /**
+   * Read and verify storage, choosing the format:
+   *  - a v2 wallet (royale-casino:wallet:v2) always wins once it exists
+   *  - else a healthy v1 wallet is used as is (legacy format; migrate() converts it)
+   *  - else (no wallet, or a corrupted one) a fresh v2 wallet with the new-player starting balance.
+   * A corrupted wallet is backed up to `<its key>:corrupt` (one slot) and the player is told.
+   */
   private readFresh(first: boolean): WalletState {
-    let raw: string | null = null;
-    try {
-      raw = this.o.storage.getItem(this.o.key);
-    } catch {
-      raw = null;
+    const raw2 = this.get(this.o.key);
+    if (raw2) {
+      let s: WalletState | null = null;
+      try {
+        s = JSON.parse(raw2);
+      } catch {
+        s = null;
+      }
+      const issues = s ? verifyState(s) : ['unreadable wallet state'];
+      if (!issues.length) {
+        this.fmt = 'v2';
+        return s!;
+      }
+      return this.replaceCorrupt(this.o.key, raw2, issues[0], first);
     }
-    if (!raw) {
-      const s = this.fresh();
-      this.safeWrite(s);
-      return s;
+    const raw1 = this.get(this.o.legacyKey);
+    if (raw1) {
+      let s1: WalletStateV1 | null = null;
+      try {
+        s1 = JSON.parse(raw1);
+      } catch {
+        s1 = null;
+      }
+      const issues = s1 ? verifyStateV1(s1) : ['unreadable wallet state'];
+      if (!issues.length) {
+        this.fmt = 'v1';
+        return upcastV1(s1!);
+      }
+      return this.replaceCorrupt(this.o.legacyKey, raw1, issues[0], first);
     }
-    let s: WalletState | null = null;
-    try {
-      s = JSON.parse(raw);
-    } catch {
-      s = null;
-    }
-    const issues = s ? verifyState(s) : ['unreadable wallet state'];
-    if (!issues.length) return s!;
+    this.fmt = 'v2';
+    const s = this.fresh();
+    this.safeWrite(s);
+    return s;
+  }
+
+  private replaceCorrupt(key: string, raw: string, issue: string, first: boolean): WalletState {
     // Tampered or corrupted: keep a copy for inspection, start a fresh wallet, and tell the player.
-    // One backup slot, overwritten each time, so repeated corruption can never fill the storage quota.
+    // One backup slot per key, overwritten each time, so repeated corruption can never fill the storage quota.
     try {
-      this.o.storage.setItem(`${this.o.key}:corrupt`, raw);
+      this.o.storage.setItem(`${key}:corrupt`, raw);
     } catch {
       /* quota */
     }
-    this.integrityIssue = `Wallet data failed its integrity check (${issues[0]}), so it was reset to fresh starting credits.`;
+    if (key === this.o.legacyKey) this.remove(key); // the fresh wallet is v2; do not keep reading the broken v1
+    this.integrityIssue = `Wallet data failed its integrity check (${issue}), so it was reset to fresh starting coins.`;
+    this.fmt = 'v2';
     const f = this.fresh();
     this.safeWrite(f);
     if (!first) this.notify();

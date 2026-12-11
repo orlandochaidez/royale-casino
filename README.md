@@ -15,11 +15,20 @@ Live: https://orlandochaidez.com/arcade/casino/
 | Game | Trust | How it runs | Credits |
 |---|---|---|---|
 | Royale Roulette | `native-verified` | Same source as the standalone game (`../royale-roulette/src`, Vite alias `@roulette`), rendered in the hub | Shared wallet |
+| Royale Plinko | `native-verified` | Built in this repo (`src/games/plinko/`, portable; hub glue `src/games/PlinkoNative.tsx`). Canvas 2D, crypto-fair, deterministic paths, multi-ball, auto. See [`docs/ROYALE_PLINKO.md`](docs/ROYALE_PLINKO.md) | Shared wallet |
 | Dragon Fortune | `embedded-untrusted` | `<iframe sandbox="allow-scripts allow-pointer-lock">` of the hub's copy `slots/dragon-fortune/` | Its own (saved in a hub save slot) |
 | Sirena Bonita | `embedded-untrusted` | `<iframe sandbox="allow-scripts allow-pointer-lock">` of the hub's copy `slots/sirena-bonita/` | Its own (saved in a hub save slot) |
 
 Adding a game = one registry entry. A native game also needs a module that talks to the wallet the way
 `src/games/RouletteNative.tsx` does; an embedded game needs only its URL.
+
+## Royale Coins (RC)
+One currency, **Royale Coins (RC)**, in one shared wallet for native-verified games. New players start with
+**5,000,000,000 RC**. Amounts are exact at any size (BigInt in memory, decimal strings in storage, schema v2 at
+`royale-casino:wallet:v2`). Wallets saved by the earlier build (schema v1) keep working untouched; migration is gated by
+`src/economy/config.ts` (`migration.mode`, default `off`), backs up the v1 ledger first, keeps every hash, and can be
+rolled back. Balances show compact (5K, 100K, 5M, 20B, 1.5T) with the exact amount on hover or tap.
+Full design, audit, rollout, rollback, slot RTP analysis and slot integration strategy: [`docs/ROYALE_COINS.md`](docs/ROYALE_COINS.md).
 
 ## Shared wallet (`src/wallet/`)
 - Append-only, hash-chained ledger: `id, seq, roundId, gameId, type (bet|payout|refill), amount, balanceAfter, timestamp`.
@@ -31,7 +40,9 @@ Adding a game = one registry entry. A native game also needs a module that talks
   and pings other tabs over BroadcastChannel (plus the `storage` event).
 - Integrity check on every read (chain, sequence, balance replay, bet/payout pairing). A failed check backs up the
   data, starts a fresh wallet and shows a notice.
-- Only `native-verified` game ids may bet or settle, with a per-game payout cap (roulette 36x stake).
+- Only `native-verified` game ids may bet or settle, with a per-game payout cap (roulette 36x stake). The hub
+  recomputes every payout from the stored round data (exact BigInt), checks the stake matches the bets, and enforces
+  per-game limits (`BET_CONFIG` in `src/games/registry.ts`; Roulette 10K-100M per spot, 1B per round).
 - There is **no message API that can move credits**. The only frame message the hub accepts is a slot's own save data
   (below), which goes to a separate store and never touches the wallet.
 - Storage and lock failures are results, not exceptions: `reserve`/`settle` return `storage` (quota, disabled storage)
@@ -46,7 +57,7 @@ Adding a game = one registry entry. A native game also needs a module that talks
   crashed tab can't block others), and a tab's heartbeat is removed on `pagehide` so a reload recovers at once.
   localStorage has no compare-and-swap, so on those browsers two tabs can in theory still cross; because the state is
   written whole, the worst case is a lost update (a round voided), never a doubled payout (tested).
-- Free refill back to 1,000,000 when credits drop below 100,000 and no round is open.
+- Free refill back to the wallet's starting balance (5B for new players) below 10% of it, when no round is open.
 
 **Honest limit:** this is a client-side wallet in localStorage. It prevents double awards, refresh loss and credit
 messages from embedded games. It cannot stop the player editing their own browser data: the hash chain makes casual
@@ -75,10 +86,13 @@ Saves without weakening that (`src/slots/saveBridge.ts`, `public/slot-save-shim.
 ```
 npm ci
 npm run dev
-npm test                 # vitest: wallet ledger, double settle, refresh recovery, tabs, quota/lock failures, lease lock, slot saves
+npm test                 # vitest: wallet ledger, double settle, refresh recovery, tabs, quota/lock failures, lease lock, slot saves,
+                         #   Royale Coins (5B start, BigInt, migration/rollback/grant, verified payouts, limits, formatter)
 npm run sync-slots       # copy the slot builds from the site clone into public/slots (also part of build)
 npm run build            # production -> dist/  (deployed to the site at arcade/casino/)
 npm run build:test       # test build -> dist-test/ (roulette honours ?result=N; window.__casino.wallet exposed)
+npm run build:preview    # production build with its own storage namespace -> dist-preview/ (for arcade/casino-preview/)
+python3 tests/e2e_plinko.py desk|phone|preview      # Plinko in a real browser (preview = the deployed preview URL)
 python3 tests/e2e_hub.py desk|deskslots|iphone|se|a360|a412|settlefail|saves_df|saves_sb|saves_standalone
 python3 tests/e2e_live.py desk|iphone|se            # read-only check of the deployed hub (SERVE_DIST=dist: check a local build)
 python3 scripts/make_thumbs.py                       # lobby thumbnails from real screenshots -> public/thumbs/

@@ -20,6 +20,8 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'shots')
 os.makedirs(OUT, exist_ok=True)
 VIEWS = {'desk': (1280, 800, False), 'iphone': (390, 844, True), 'se': (375, 548, True)}
 rows = []
+# Chip used for the roulette round: the live build has 1,000 chips; Royale Coins builds start at 10,000 (CHIP=10000).
+CHIP = int(os.environ.get('CHIP', '1000'))
 
 def check(name, ok, detail=''):
     rows.append((name, bool(ok), detail))
@@ -124,18 +126,18 @@ async def run(view):
             await pg.wait_for_selector('[data-testid=native-game] [data-testid=play]', timeout=30000)
             await pg.wait_for_function('window.__RR && window.__RR.state', timeout=20000)
             b0 = await pg.evaluate('window.__casino.balance()')
-            await tap(pg, '[data-chip="1000"]', mob)
+            await tap(pg, f'[data-chip="{CHIP}"]', mob)
             loc = pg.locator('[data-bet="red"]').first
             await loc.scroll_into_view_if_needed()
             await tap(pg, '[data-bet="red"]', mob)
             await tap(pg, '[data-testid=play]', mob)
             await pg.wait_for_function('window.__casino.pending().length === 1', timeout=8000)
-            debited = await pg.evaluate('window.__casino.balance()') == b0 - 1000
+            debited = await pg.evaluate('window.__casino.balance()') == b0 - CHIP
             await pg.wait_for_function('!window.__RR.isSpinning() && window.__RR.state().phase === "idle"', timeout=45000)
             await pg.wait_for_timeout(300)
             s = await pg.evaluate('window.__RR.state()')
             b1 = await pg.evaluate('window.__casino.balance()')
-            ok = debited and b1 == b0 - 1000 + s['last']['totalReturn'] and s['balance'] == b1 and await pg.evaluate('window.__casino.verify()') == [] and await pg.evaluate('window.__casino.pending()') == []
+            ok = debited and b1 == b0 - CHIP + s['last']['totalReturn'] and s['balance'] == b1 and await pg.evaluate('window.__casino.verify()') == [] and await pg.evaluate('window.__casino.pending()') == []
             check('roulette plays a real round on the shared wallet (debit before result, one payout, ledger verifies)', ok, f'result {s["last"]["result"]}, return {s["last"]["totalReturn"]}, {b0} -> {b1}')
             await pg.screenshot(path=f'{OUT}/{TAG}_{view}_roulette.png')
             await tap(pg, '[data-testid=hub-home]', mob)

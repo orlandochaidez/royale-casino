@@ -4,7 +4,8 @@ import { Wallet } from '../wallet/Wallet';
 import { WebLock, StorageLeaseLock, holdTabAlive, isTabAlive } from '../wallet/locks';
 import { walletPolicies, resolvers, savePolicies } from '../games/registry';
 import { SlotSaveStore } from '../slots/saveBridge';
-import { pickStorage, loadJSON, saveJSON } from './storage';
+import { economyConfig } from '../economy/config';
+import { pickStorage, loadJSON, saveJSON, STORAGE_NS, IS_PREVIEW } from './storage';
 
 export const store = pickStorage();
 export const TAB_ID = crypto.randomUUID();
@@ -12,29 +13,47 @@ holdTabAlive(TAB_ID, store.ls);
 
 let channel: BroadcastChannel | null = null;
 try {
-  channel = new BroadcastChannel('royale-casino-wallet');
+  channel = new BroadcastChannel(`${STORAGE_NS}-wallet`);
 } catch {
   channel = null;
 }
 
+const economyCfg = economyConfig();
 export const wallet = new Wallet({
   storage: store.kv,
   // Web Locks where available; on older browsers (iOS Safari < 15.4) a localStorage lease shared by every tab.
-  lock: new WebLock('royale-casino-wallet', new StorageLeaseLock(store.kv, 'royale-casino-wallet', TAB_ID)),
+  lock: new WebLock(`${STORAGE_NS}-wallet`, new StorageLeaseLock(store.kv, 'royale-casino-wallet', TAB_ID)),
   channel,
   tabId: TAB_ID,
   policies: walletPolicies(),
   isTabAlive: (t) => isTabAlive(t, store.ls),
+  startingBalance: economyCfg.startingBalance,
+  refillBelow: economyCfg.refillBelow,
+  migrationMode: economyCfg.migration.mode,
+  migrationGrant: economyCfg.migrationGrant,
 });
+
+/**
+ * Schema migration runs only when configured ('auto'; default 'off'), under the cross-tab lock, with a backup.
+ * 'rollback' converts v2 wallets back to v1 on load, ahead of redeploying an older build.
+ * The optional one-time grant runs only when enabled (default off) and only for a migrated wallet.
+ */
+export const migrationDone: Promise<unknown> = wallet
+  .applyMigrationMode()
+  .then(async (r) => {
+    if (economyCfg.migrationGrant.enabled && wallet.storageFormat === 'v2' && wallet.migrationInfo()) return { migrate: r, grant: await wallet.applyMigrationGrant() };
+    return { migrate: r };
+  })
+  .catch(() => null);
 
 // Browsers without BroadcastChannel still get the storage event.
 window.addEventListener('storage', (e) => {
-  if (e.key === null || e.key.startsWith('royale-casino:wallet')) wallet.refresh();
+  if (e.key === null || e.key.startsWith(`${STORAGE_NS}:wallet`)) wallet.refresh();
 });
 
 // Older builds kept every corrupt-wallet backup under its own timestamped key; keep only the newest, in one slot.
 try {
-  const ls = store.ls;
+  const ls = IS_PREVIEW ? null : store.ls; // a preview build never touches the live keys
   if (ls) {
     const old: string[] = [];
     for (let i = 0; i < ls.length; i++) {
@@ -61,8 +80,28 @@ try {
  * another tab or is stuck. Each round still pays exactly once (settle is idempotent per round id, under the lock).
  */
 let recovering: Promise<unknown> | null = null;
+/** Rounds settled by recovery, with their game and round data, until the game that owns them shows them. */
+const recoveredLog: { roundId: string; gameId: string; meta: unknown; payout: bigint }[] = [];
+/** recover(), remembering what each recovered round was (games show "your interrupted drop paid X"). */
+export async function recoverLogged(own?: { gameId: string; createdBefore?: number }) {
+  wallet.refresh();
+  const before = new Map(wallet.pendingRounds().map((p) => [p.roundId, p]));
+  const out = await wallet.recover(resolvers(), own);
+  for (const r of out) {
+    const p = before.get(r.roundId);
+    if (p) recoveredLog.push({ roundId: r.roundId, gameId: p.gameId, meta: p.meta, payout: r.payout });
+  }
+  if (recoveredLog.length > 200) recoveredLog.splice(0, recoveredLog.length - 200);
+  return out;
+}
+/** Recovered rounds of one game, handed over once. */
+export function takeRecovered(gameId: string) {
+  const mine = recoveredLog.filter((r) => r.gameId === gameId);
+  for (let i = recoveredLog.length - 1; i >= 0; i--) if (recoveredLog[i].gameId === gameId) recoveredLog.splice(i, 1);
+  return mine;
+}
 export function recoverNow() {
-  if (!recovering) recovering = wallet.recover(resolvers()).finally(() => (recovering = null));
+  if (!recovering) recovering = recoverLogged().finally(() => (recovering = null));
   return recovering;
 }
 if (typeof window !== 'undefined') {
